@@ -1,0 +1,14 @@
+[package]
+name = "peallc"
+version = "0.1.0"
+edition = "2021"
+description = "peaLLC: xuất .llc cho LosslessCut và dọn clip thừa từ timeline DaVinci Resolve"
+publish = false
+
+[dependencies]
+# GPUI Kit gom GPUI + gpui-component + bộ icon mặc định vào một dependency.
+# Ghim đúng phiên bản: GPUI Kit chưa 1.0 nên mỗi bản 0.x có thể đổi API.
+gpui-kit = "=0.13.0"
+
+[profile.release]
+lto = "thin"
