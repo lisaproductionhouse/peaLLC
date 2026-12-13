@@ -28,10 +28,10 @@ pub fn page_glyph(page: Page) -> Glyph {
 
 /// Tạo bộ lắng nghe phát một `UiEvent` khi phần tử nhận sự kiện `E`
 /// (ví dụ `ClickEvent` cho `.on_click(...)`).
-pub fn send<E: 'static>(
-    cx: &Context<AppRoot>,
+pub fn send<'a, E: 'static>(
+    cx: &'a Context<'a, AppRoot>,
     event: UiEvent,
-) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+) -> impl Fn(&E, &mut Window, &mut App) + 'static + use<'a, E> {
     cx.listener(move |this, _: &E, _window, cx| {
         this.dispatch(event.clone(), cx);
     })
