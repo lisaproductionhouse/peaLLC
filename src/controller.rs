@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use crate::backend::{Backend, TimelineInspection};
 use crate::events::UiEvent;
-use crate::state::{AppState, StatusMessage, TimelineEntry, TimelineId, TimelineStatus, Tone};
+use crate::state::{
+    AppState, ConvertSettings, ExtendEdge, FilterKind, StatusMessage, TimelineEntry, TimelineId,
+    TimelineStatus, Tone, EXTEND_SPEC,
+};
 
 pub struct Controller {
     backend: Arc<dyn Backend>,
@@ -25,12 +28,46 @@ impl Controller {
     pub fn handle(&self, state: &mut AppState, event: UiEvent) {
         match event {
             UiEvent::SelectPage(page) => state.page = page,
-            // `PickTimelines` cần hộp thoại của hệ điều hành nên do `AppRoot` đổi
-            // thành `DropPaths` trước khi tới đây (xem OS-HOOK trong app.rs).
-            UiEvent::PickTimelines => {}
+
+            // `PickTimelines` và `PickOutputDir` cần hộp thoại của hệ điều hành nên do
+            // `AppRoot` đổi thành `DropPaths` / `SetOutputDir` trước khi tới đây
+            // (xem OS-HOOK trong app.rs).
+            UiEvent::PickTimelines | UiEvent::PickOutputDir => {}
+
             UiEvent::DropPaths(paths) => self.add_timelines(state, paths),
             UiEvent::RemoveTimeline(id) => remove_timeline(state, id),
             UiEvent::ClearTimelines => clear_timelines(state),
+
+            UiEvent::SetExtend(edge, seconds) => {
+                let value = EXTEND_SPEC.clamp(seconds);
+                match edge {
+                    ExtendEdge::In => state.convert.extend_in = value,
+                    ExtendEdge::Out => state.convert.extend_out = value,
+                }
+            }
+            UiEvent::SetFilterEnabled(kind, enabled) => {
+                state.convert.filter_mut(kind).enabled = enabled;
+                state.status = filters_status(&state.convert);
+            }
+            UiEvent::SetFilterValue(kind, value) => {
+                if let Some(spec) = kind.spec() {
+                    state.convert.filter_mut(kind).value = spec.clamp(value);
+                }
+            }
+            UiEvent::DisableAllFilters => {
+                for kind in FilterKind::ALL {
+                    state.convert.filter_mut(kind).enabled = false;
+                }
+                state.status = filters_status(&state.convert);
+            }
+            UiEvent::SetSaveNextToSource(enabled) => {
+                state.convert.save_next_to_source = enabled;
+                state.status = output_status(&state.convert);
+            }
+            UiEvent::SetOutputDir(dir) => {
+                state.convert.fallback_dir = dir;
+                state.status = output_status(&state.convert);
+            }
         }
     }
 
@@ -109,4 +146,41 @@ fn summarize_import(added: usize, skipped: usize, warnings: usize) -> StatusMess
         Tone::Success
     };
     StatusMessage::new(tone, text)
+}
+
+/// Thông báo sau khi bật/tắt bộ lọc: luôn nói rõ số bộ lọc đang bật để người dùng không
+/// bị nhầm khi thấy số file xuất ra ít hơn số clip.
+fn filters_status(settings: &ConvertSettings) -> StatusMessage {
+    let active = settings.active_filters();
+    if active == 0 {
+        StatusMessage::new(
+            Tone::Info,
+            "Chưa bật bộ lọc nào: mọi clip trên timeline đều được xuất file .llc",
+        )
+    } else {
+        StatusMessage::new(
+            Tone::Warning,
+            format!("Đang bật {active} bộ lọc: số file .llc xuất ra có thể ít hơn số clip"),
+        )
+    }
+}
+
+/// Thông báo sau khi đổi tùy chọn nơi lưu file .llc.
+fn output_status(settings: &ConvertSettings) -> StatusMessage {
+    if settings.needs_output_dir() {
+        return StatusMessage::new(
+            Tone::Warning,
+            "Hãy chọn thư mục xuất: đang tắt lưu cạnh file media gốc",
+        );
+    }
+
+    let text = match (&settings.fallback_dir, settings.save_next_to_source) {
+        (Some(dir), true) => format!(
+            "Lưu file .llc cạnh file media gốc, dự phòng vào {}",
+            dir.display()
+        ),
+        (Some(dir), false) => format!("Lưu mọi file .llc vào {}", dir.display()),
+        (None, _) => "Lưu file .llc cạnh file media gốc".to_string(),
+    };
+    StatusMessage::new(Tone::Info, text)
 }

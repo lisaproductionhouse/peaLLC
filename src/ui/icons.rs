@@ -14,7 +14,9 @@ pub enum Glyph {
     Scissors,
     Archive,
     Layers,
-    Info,
+    Alert,
+    Clock,
+    Funnel,
 }
 
 macro_rules! lucide {
@@ -78,10 +80,17 @@ impl Glyph {
                 r#"<path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>"#,
                 r#"<path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#,
             ),
-            Glyph::Info => lucide!(
+            Glyph::Alert => lucide!(
+                r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>"#,
+                r#"<path d="M12 9v4"/>"#,
+                r#"<path d="M12 17h.01"/>"#,
+            ),
+            Glyph::Clock => lucide!(
                 r#"<circle cx="12" cy="12" r="10"/>"#,
-                r#"<path d="M12 16v-4"/>"#,
-                r#"<path d="M12 8h.01"/>"#,
+                r#"<polyline points="12 6 12 12 16 14"/>"#,
+            ),
+            Glyph::Funnel => lucide!(
+                r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#,
             ),
         }
     }

@@ -1,22 +1,32 @@
 //! KHÔNG GIAN LÀM VIỆC (cột phải): nội dung đổi theo trang đang chọn.
 //!
-//! Chặng 1 chỉ có: tiêu đề trang, thẻ "Nguồn dữ liệu đã gộp" (số liệu từ các timeline đã
-//! nạp) và thẻ "Sắp có" báo trước giao diện của các chặng sau.
+//! Mọi trang cùng có: tiêu đề, dải tóm tắt nguồn dữ liệu đã gộp, rồi phần thân riêng.
+//! - Trang "Chuyển đổi LLC": `convert_page` (Chặng 2: cấu hình; Chặng 3: xem trước, xuất).
+//! - Trang "Dọn dẹp clip": khung báo trước `upcoming_card` (làm ở Chặng 4-5).
 //!
-//! STAGE: khi làm Chặng 2-5, thay `upcoming_card` bằng giao diện thật của từng trang
-//! (nên tách thành `ui/pages/convert.rs` và `ui/pages/cleanup.rs`).
+//! STAGE: khi làm Chặng 4-5, thay `cleanup_placeholder` bằng `ui/cleanup_page.rs`.
 
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppRoot;
 use crate::state::{AppState, Page};
 use crate::theme::Palette;
+use crate::ui::convert_page::{self, ConvertInputs};
 use crate::ui::icons::{icon, Glyph};
 use crate::ui::{page_glyph, widgets};
 
-pub fn render(state: &AppState, p: &Palette, _cx: &mut Context<AppRoot>) -> impl IntoElement {
+pub fn render(
+    state: &AppState,
+    inputs: &ConvertInputs,
+    p: &Palette,
+    cx: &mut Context<AppRoot>,
+) -> impl IntoElement {
+    let body: AnyElement = match state.page {
+        Page::Convert => convert_page::render(state, inputs, p, cx).into_any_element(),
+        Page::Cleanup => cleanup_placeholder(p).into_any_element(),
+    };
+
     v_flex()
         .id("workspace")
         .flex_1()
@@ -27,50 +37,58 @@ pub fn render(state: &AppState, p: &Palette, _cx: &mut Context<AppRoot>) -> impl
         .child(
             v_flex()
                 .w_full()
-                .max_w(px(880.))
-                .px(px(36.))
-                .py(px(30.))
-                .gap(px(22.))
+                .max_w(px(780.))
+                .px(px(24.))
+                .py(px(12.))
+                .gap(px(10.))
                 .child(page_header(state.page, p))
-                .child(merged_source_card(state, p))
-                .child(upcoming_card(state.page, p)),
+                .child(source_strip(state, p))
+                .child(body),
         )
 }
 
 fn page_header(page: Page, p: &Palette) -> impl IntoElement {
-    v_flex()
-        .gap(px(10.))
+    h_flex()
+        .gap(px(12.))
         .child(
             h_flex()
-                .gap(px(12.))
+                .flex_none()
+                .size(px(36.))
+                .justify_center()
+                .rounded(px(10.))
+                .bg(p.accent_wash)
+                .child(icon(page_glyph(page)).size(px(18.)).text_color(p.accent)),
+        )
+        .child(
+            v_flex()
                 .child(
-                    h_flex()
-                        .flex_none()
-                        .size(px(40.))
-                        .justify_center()
-                        .rounded(px(10.))
-                        .bg(p.accent_wash)
-                        .child(icon(page_glyph(page)).size(px(20.)).text_color(p.accent)),
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(page.title()),
                 )
                 .child(
                     div()
-                        .text_size(px(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(page.title()),
+                        .text_size(px(12.5))
+                        .text_color(p.text_muted)
+                        .child(page.description()),
                 ),
-        )
-        .child(
-            div()
-                .max_w(px(580.))
-                .text_size(px(13.))
-                .text_color(p.text_muted)
-                .child(page.description()),
         )
 }
 
-/// Thẻ tổng hợp dữ liệu từ MỌI timeline đã nạp ("gộp dữ liệu thông minh").
-fn merged_source_card(state: &AppState, p: &Palette) -> impl IntoElement {
+/// Dải một dòng tóm tắt dữ liệu từ MỌI timeline đã nạp ("gộp dữ liệu thông minh").
+fn source_strip(state: &AppState, p: &Palette) -> impl IntoElement {
     let summary = state.summary();
+
+    let text = if summary.total == 0 {
+        "Chưa có timeline nào. Nạp file ở cột bên trái để bắt đầu.".to_string()
+    } else {
+        let mut text = format!("{} timeline hợp lệ, {} clip", summary.valid, summary.clips);
+        if summary.warnings > 0 {
+            text.push_str(&format!(", {} cảnh báo", summary.warnings));
+        }
+        text
+    };
 
     let (badge_text, badge_fg, badge_bg) = if summary.valid == 0 {
         ("Chưa có dữ liệu", p.text_muted, p.raised)
@@ -80,130 +98,35 @@ fn merged_source_card(state: &AppState, p: &Palette) -> impl IntoElement {
         ("Sẵn sàng", p.accent, p.accent_wash)
     };
 
-    let header = h_flex()
+    h_flex()
         .w_full()
         .gap(px(10.))
-        .px(px(18.))
-        .py(px(14.))
-        .border_b_1()
+        .px(px(14.))
+        .py(px(8.))
+        .bg(p.panel)
+        .border_1()
         .border_color(p.border)
-        .child(icon(Glyph::Layers).size(px(16.)).text_color(p.text_muted))
+        .rounded(px(10.))
+        .child(icon(Glyph::Layers).size(px(15.)).text_color(p.text_muted))
         .child(
             div()
                 .flex_1()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Nguồn dữ liệu đã gộp"),
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .child(text),
         )
-        .child(widgets::badge(badge_text, badge_fg, badge_bg));
-
-    let body = if summary.total == 0 {
-        empty_state(p).into_any_element()
-    } else {
-        let warnings = if summary.warnings > 0 {
-            div()
-                .text_color(p.warning)
-                .font_weight(FontWeight::MEDIUM)
-                .child(summary.warnings.to_string())
-        } else {
-            div().text_color(p.text_muted).child("Không có")
-        };
-
-        v_flex()
-            .w_full()
-            .child(widgets::property_row(
-                "Timeline đã nạp",
-                value_text(summary.total.to_string()),
-                p,
-                true,
-            ))
-            .child(widgets::property_row(
-                "Timeline hợp lệ",
-                value_text(summary.valid.to_string()),
-                p,
-                true,
-            ))
-            .child(widgets::property_row(
-                "Clip hợp lệ",
-                value_text(summary.clips.to_string()),
-                p,
-                true,
-            ))
-            .child(widgets::property_row("Cảnh báo", warnings, p, false))
-            .child(
-                div()
-                    .px(px(18.))
-                    .pt(px(4.))
-                    .pb(px(14.))
-                    .text_size(px(12.))
-                    .text_color(p.text_muted)
-                    .child(
-                        "Clip của mọi timeline hợp lệ được tổng hợp tự động. \
-                         Có thể nạp thêm timeline của cùng dự án bất cứ lúc nào.",
-                    ),
-            )
-            .into_any_element()
-    };
-
-    widgets::card(p).child(header).child(body)
-}
-
-fn value_text(text: String) -> Div {
-    div().font_weight(FontWeight::MEDIUM).child(text)
-}
-
-fn empty_state(p: &Palette) -> impl IntoElement {
-    v_flex()
-        .w_full()
-        .items_center()
-        .gap(px(6.))
-        .px(px(24.))
-        .py(px(32.))
-        .child(icon(Glyph::Info).size(px(22.)).text_color(p.text_muted))
-        .child(
-            div()
-                .mt(px(4.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .child("Chưa có timeline nào"),
-        )
-        .child(
-            div()
-                .max_w(px(380.))
-                .text_center()
-                .text_size(px(12.))
-                .text_color(p.text_muted)
-                .child("Thả file .xml, .fcpxml hoặc .drp vào cửa sổ, hoặc bấm “Chọn file…” ở cột bên trái."),
-        )
+        .child(widgets::badge(badge_text, badge_fg, badge_bg))
 }
 
 // ---------------------------------------------------------------------------
-// STAGE: khung báo trước giao diện của các chặng sau. XÓA khi làm xong chặng tương ứng.
+// STAGE: khung báo trước giao diện của Chặng 4-5. XÓA khi làm xong chặng tương ứng.
 // ---------------------------------------------------------------------------
 
 struct Upcoming {
     title: &'static str,
     detail: &'static str,
 }
-
-static CONVERT_PLAN: [Upcoming; 4] = [
-    Upcoming {
-        title: "Khoảng an toàn",
-        detail: "Cộng thêm số giây dư trước điểm vào và sau điểm ra của mỗi đoạn cắt.",
-    },
-    Upcoming {
-        title: "Bộ lọc loại trừ",
-        detail: "Bỏ qua clip không đáng cắt: file quá nhỏ, đã dùng gần hết, quá nhiều phân đoạn hoặc thiếu file gốc.",
-    },
-    Upcoming {
-        title: "Nơi lưu file .llc",
-        detail: "Lưu cạnh file gốc của từng clip, hoặc vào một thư mục chung do bạn chọn.",
-    },
-    Upcoming {
-        title: "Xem trước và xuất hàng loạt",
-        detail: "Kiểm tra kết quả dự kiến trên từng clip rồi xuất tất cả file .llc bằng một nút.",
-    },
-];
 
 static CLEANUP_PLAN: [Upcoming; 4] = [
     Upcoming {
@@ -224,17 +147,12 @@ static CLEANUP_PLAN: [Upcoming; 4] = [
     },
 ];
 
-fn upcoming_card(page: Page, p: &Palette) -> impl IntoElement {
-    let (stage, items): (&'static str, &'static [Upcoming]) = match page {
-        Page::Convert => ("Chặng 2 và 3", &CONVERT_PLAN[..]),
-        Page::Cleanup => ("Chặng 4 và 5", &CLEANUP_PLAN[..]),
-    };
-
+fn cleanup_placeholder(p: &Palette) -> impl IntoElement {
     let header = h_flex()
         .w_full()
         .gap(px(10.))
-        .px(px(18.))
-        .py(px(14.))
+        .px(px(14.))
+        .py(px(10.))
         .border_b_1()
         .border_color(p.border)
         .child(
@@ -244,18 +162,16 @@ fn upcoming_card(page: Page, p: &Palette) -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Sắp có trên trang này"),
         )
-        .child(widgets::badge(stage, p.info, p.info_wash));
+        .child(widgets::badge("Chặng 4 và 5", p.info, p.info_wash));
 
-    let rows = items.iter().enumerate().map(|(index, item)| {
-        h_flex()
+    let last = CLEANUP_PLAN.len() - 1;
+    let rows = CLEANUP_PLAN.iter().enumerate().map(|(index, item)| {
+        let row = h_flex()
             .w_full()
             .items_start()
             .gap(px(12.))
-            .px(px(18.))
-            .py(px(11.))
-            .when(index + 1 < items.len(), |this| {
-                this.border_b_1().border_color(p.border)
-            })
+            .px(px(14.))
+            .py(px(10.))
             .child(
                 div()
                     .flex_none()
@@ -282,7 +198,13 @@ fn upcoming_card(page: Page, p: &Palette) -> impl IntoElement {
                             .text_color(p.text_muted)
                             .child(item.detail),
                     ),
-            )
+            );
+
+        if index == last {
+            row
+        } else {
+            row.border_b_1().border_color(p.border)
+        }
     });
 
     widgets::card(p).child(header).children(rows)

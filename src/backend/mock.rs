@@ -75,6 +75,23 @@ pub fn pick_timeline_files() -> Vec<PathBuf> {
         .collect()
 }
 
+const SAMPLE_OUTPUT_DIRS: [&str; 3] = [
+    "D:/Phim/BienGioi/LLC",
+    "E:/Xuat/LosslessCut",
+    "C:/Users/Public/Videos/LLC",
+];
+
+/// OS-HOOK (MOCK): thay cho hộp thoại chọn thư mục của hệ điều hành.
+///
+/// Trả về `None` nếu người dùng hủy hộp thoại. Bản giả lập luôn trả về một thư mục mẫu
+/// và xoay vòng qua ba thư mục mỗi lần bấm "Chọn thư mục…".
+pub fn pick_output_dir() -> Option<PathBuf> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    Some(PathBuf::from(SAMPLE_OUTPUT_DIRS[index % SAMPLE_OUTPUT_DIRS.len()]))
+}
+
 /// Băm FNV-1a nhỏ gọn để số clip giả lập ổn định theo tên file.
 fn fnv1a(text: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;

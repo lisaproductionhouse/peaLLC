@@ -4,12 +4,12 @@
 //! khối giao diện trong `ui/` thành bố cục:
 //!
 //! ```text
-//! ┌────────────────┬───────────────────────────────────────────┐
-//! │ Cột nguồn      │ Không gian làm việc (theo trang đang chọn)│
-//! │ Timeline XML   │                                           │
-//! │ (dùng chung)   │                                           │
-//! ├────────────────┴───────────────────────────────────────────┤
-//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.1.0│
+//! ┌──────────────┬─────────────────────────────────────────────┐
+//! │ Cột nguồn    │ Không gian làm việc (theo trang đang chọn)   │
+//! │ Timeline XML │                                             │
+//! │ (dùng chung) │                                             │
+//! ├──────────────┴─────────────────────────────────────────────┤
+//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.2.0│
 //! └────────────────────────────────────────────────────────────┘
 //! ```
 
@@ -24,14 +24,20 @@ use crate::events::UiEvent;
 use crate::state::AppState;
 use crate::theme::Palette;
 use crate::ui;
+use crate::ui::convert_page::ConvertInputs;
 
 pub struct AppRoot {
     state: AppState,
     controller: Controller,
+    /// Bộ đệm soạn thảo của các ô nhập số (chỉ thuộc về giao diện). Giá trị chuẩn nằm ở
+    /// `state.convert`.
+    convert_inputs: ConvertInputs,
+    /// Giữ các đăng ký lắng nghe ô nhập; thả đi là ngừng nhận sự kiện.
+    _subscriptions: Vec<Subscription>,
 }
 
 impl AppRoot {
-    pub fn new() -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // ┌─ BACKEND ─ ĐIỂM DUY NHẤT cần đổi khi nối backend thật ────────────────┐
         // │ Thay MockBackend bằng struct implement trait `Backend` của bạn.        │
         let service: Arc<dyn Backend> = Arc::new(MockBackend::new());
@@ -39,10 +45,17 @@ impl AppRoot {
 
         let controller = Controller::new(service);
         let state = AppState::new(controller.is_mock());
-        Self { state, controller }
+        let (convert_inputs, subscriptions) = ConvertInputs::new(&state.convert, window, cx);
+
+        Self {
+            state,
+            controller,
+            convert_inputs,
+            _subscriptions: subscriptions,
+        }
     }
 
-    /// Cổng vào duy nhất của mọi tương tác: giao diện gọi hàm này (qua `ui::send`),
+    /// Cổng vào duy nhất của mọi tương tác: giao diện gọi hàm này (qua `ui::send` / `ui::emit`),
     /// còn việc xử lý nằm ở `Controller`.
     pub fn dispatch(&mut self, event: UiEvent, cx: &mut Context<Self>) {
         match event {
@@ -53,6 +66,15 @@ impl AppRoot {
                 let paths = backend::mock::pick_timeline_files();
                 self.controller
                     .handle(&mut self.state, UiEvent::DropPaths(paths));
+            }
+            UiEvent::PickOutputDir => {
+                // OS-HOOK: hiện đang MOCK (chọn thư mục mẫu). Bản thật: hộp thoại chọn thư mục
+                // (`App::prompt_for_paths` với `directories: true`), xong thì gọi
+                // `self.dispatch(UiEvent::SetOutputDir(Some(dir)), cx)`.
+                if let Some(dir) = backend::mock::pick_output_dir() {
+                    self.controller
+                        .handle(&mut self.state, UiEvent::SetOutputDir(Some(dir)));
+                }
             }
             other => self.controller.handle(&mut self.state, other),
         }
@@ -77,6 +99,8 @@ impl Render for AppRoot {
             .bg(p.bg)
             .text_color(p.text)
             .text_size(px(13.))
+            // Giãn dòng gọn (mặc định của GPUI là ~1.618); vẫn đủ chỗ cho dấu tiếng Việt chồng nhau.
+            .line_height(relative(1.35))
             .on_drop::<ExternalPaths>(on_drop)
             .child(
                 h_flex()
@@ -85,7 +109,12 @@ impl Render for AppRoot {
                     .min_h_0()
                     .items_stretch()
                     .child(ui::source_panel::render(&self.state, &p, cx))
-                    .child(ui::workspace::render(&self.state, &p, cx)),
+                    .child(ui::workspace::render(
+                        &self.state,
+                        &self.convert_inputs,
+                        &p,
+                        cx,
+                    )),
             )
             .child(ui::page_bar::render(&self.state, &p, cx))
     }

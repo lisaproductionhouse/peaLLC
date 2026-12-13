@@ -3,10 +3,10 @@
 //! Chỉ nhận dữ liệu đã chuẩn bị sẵn cùng `Palette`; không biết gì về `AppState` hay `UiEvent`.
 
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::Palette;
+use crate::ui::icons::{icon, Glyph};
 
 /// Logo: một "vỏ đậu" chứa ba hạt đậu.
 pub fn pea_logo(p: &Palette) -> Div {
@@ -54,20 +54,24 @@ pub fn card(p: &Palette) -> Div {
         .overflow_hidden()
 }
 
-/// Hàng "nhãn ... giá trị" kiểu bảng thuộc tính; `divider` vẽ đường kẻ mảnh bên dưới.
-pub fn property_row(
-    label: &'static str,
-    value: impl IntoElement,
-    p: &Palette,
-    divider: bool,
-) -> Div {
-    h_flex()
-        .w_full()
-        .justify_between()
-        .gap(px(12.))
-        .px(px(18.))
-        .py(px(10.))
-        .when(divider, |this| this.border_b_1().border_color(p.border))
-        .child(div().text_color(p.text_muted).child(label))
-        .child(value)
+/// Thẻ có hàng tiêu đề (icon, tên, phần phụ ở bên phải); thêm phần thân bằng `.child(...)`.
+pub fn panel(p: &Palette, glyph: Glyph, title: &'static str, right: impl IntoElement) -> Div {
+    card(p).child(
+        h_flex()
+            .w_full()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.border)
+            .child(icon(glyph).size(px(15.)).text_color(p.text_muted))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(right),
+    )
 }

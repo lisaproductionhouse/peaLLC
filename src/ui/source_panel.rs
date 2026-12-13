@@ -16,7 +16,7 @@ use crate::theme::Palette;
 use crate::ui::icons::{icon, Glyph};
 use crate::ui::{send, widgets};
 
-pub const PANEL_WIDTH: f32 = 340.0;
+pub const PANEL_WIDTH: f32 = 296.0;
 
 pub fn render(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> impl IntoElement {
     v_flex()
@@ -35,8 +35,8 @@ pub fn render(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> impl 
 fn brand(p: &Palette) -> impl IntoElement {
     h_flex()
         .flex_none()
-        .h(px(64.))
-        .px(px(16.))
+        .h(px(52.))
+        .px(px(14.))
         .gap(px(10.))
         .border_b_1()
         .border_color(p.border)
@@ -45,13 +45,13 @@ fn brand(p: &Palette) -> impl IntoElement {
             v_flex()
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("peaLLC"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(11.))
                         .text_color(p.text_muted)
                         .child("Hậu kỳ cho DaVinci Resolve"),
                 ),
@@ -62,9 +62,10 @@ fn section_header(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> i
     let count = state.timelines.len();
 
     h_flex()
-        .px(px(16.))
-        .pt(px(16.))
-        .pb(px(10.))
+        .flex_none()
+        .px(px(14.))
+        .pt(px(12.))
+        .pb(px(8.))
         .gap(px(8.))
         .child(
             div()
@@ -91,15 +92,15 @@ fn dropzone(p: &Palette, cx: &mut Context<AppRoot>) -> impl IntoElement {
     let over_border = p.accent;
     let over_bg = p.accent_wash;
 
-    div().px(px(16.)).pb(px(12.)).child(
+    div().flex_none().px(px(14.)).pb(px(10.)).child(
         v_flex()
             .id("timeline-dropzone")
             .relative()
-            .h(px(152.))
-            .px(px(18.))
+            .h(px(124.))
+            .px(px(14.))
             .items_center()
             .justify_center()
-            .gap(px(4.))
+            .gap(px(3.))
             .rounded(px(10.))
             .border_1()
             .border_color(p.border_strong)
@@ -108,10 +109,10 @@ fn dropzone(p: &Palette, cx: &mut Context<AppRoot>) -> impl IntoElement {
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_color(over_border).bg(over_bg)
             })
-            .child(icon(Glyph::Upload).size(px(22.)).text_color(p.text_muted))
+            .child(icon(Glyph::Upload).size(px(20.)).text_color(p.text_muted))
             .child(
                 div()
-                    .mt(px(4.))
+                    .mt(px(2.))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child("Thả file timeline vào cửa sổ"),
@@ -121,10 +122,10 @@ fn dropzone(p: &Palette, cx: &mut Context<AppRoot>) -> impl IntoElement {
                     .text_center()
                     .text_size(px(12.))
                     .text_color(p.text_muted)
-                    .child("Hỗ trợ .xml, .fcpxml và .drp, thả được nhiều file cùng lúc"),
+                    .child("Hỗ trợ .xml, .fcpxml, .drp"),
             )
             .child(
-                div().mt(px(8.)).child(
+                div().mt(px(6.)).child(
                     Button::new("pick-timelines")
                         .outline()
                         .small()
@@ -141,9 +142,9 @@ fn dropzone(p: &Palette, cx: &mut Context<AppRoot>) -> impl IntoElement {
 fn ruler(color: Hsla) -> impl IntoElement {
     div()
         .absolute()
-        .left(px(14.))
-        .right(px(14.))
-        .bottom(px(7.))
+        .left(px(12.))
+        .right(px(12.))
+        .bottom(px(6.))
         .h(px(8.))
         .flex()
         .items_end()
@@ -221,20 +222,20 @@ fn timeline_row(
     h_flex()
         .id(("timeline-row", index))
         .w_full()
-        .gap(px(10.))
-        .pl(px(10.))
-        .pr(px(6.))
-        .py(px(8.))
+        .gap(px(9.))
+        .pl(px(8.))
+        .pr(px(4.))
+        .py(px(6.))
         .rounded(px(8.))
         .hover(move |style| style.bg(hover_bg))
         .child(
             h_flex()
                 .flex_none()
-                .size(px(32.))
+                .size(px(30.))
                 .justify_center()
                 .rounded(px(8.))
                 .bg(tile_bg)
-                .child(icon(glyph).size(px(16.)).text_color(tile_fg)),
+                .child(icon(glyph).size(px(15.)).text_color(tile_fg)),
         )
         .child(
             v_flex()
