@@ -1,6 +1,6 @@
 [package]
 name = "peallc"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "peaLLC: xuất .llc cho LosslessCut và dọn clip thừa từ timeline DaVinci Resolve"
 publish = false

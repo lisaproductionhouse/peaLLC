@@ -1,6 +1,7 @@
-//! TRANG "CHUYỂN ĐỔI LLC": phần CẤU HÌNH (Chặng 2).
+//! GÓC NHÌN "CẤU HÌNH" của trang Chuyển đổi LLC.
 //!
 //! Ba khối: khoảng an toàn (Extension In/Out), bộ lọc loại trừ, nơi lưu file `.llc`.
+//! Giải thích dài nằm trong tooltip của biểu tượng thông tin, màn hình chỉ giữ nhãn ngắn.
 //!
 //! Cách hoạt động của các ô nhập số:
 //! - `ConvertInputs` giữ các `InputState` của GPUI Kit: đó chỉ là bộ đệm soạn thảo của
@@ -9,8 +10,9 @@
 //! - Giá trị chuẩn nằm ở `AppState.convert`. Ô nhập tự kẹp giá trị vào `min..=max` khi mất
 //!   tiêu điểm (cấu hình ở `NumberSpec`), và `Controller` kẹp thêm một lần nữa.
 //!
-//! BACKEND (Chặng 3): `AppState.convert` là đầu vào của lệnh xuất `.llc`.
-//! STAGE (Chặng 3): thay dòng chú thích cuối trang bằng khối xem trước và xuất hàng loạt.
+//! Mọi ô nhập số được bọc trong một khung `flex_none` có bề rộng cố định (`number_field`):
+//! tự thân `NumberInput` co giãn theo chỗ trống còn lại nên nếu để trần, các ô sẽ rộng
+//! hẹp khác nhau tùy phần chữ đứng cạnh.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
@@ -129,6 +131,16 @@ fn parse_number(text: &str) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
+/// Ô nhập số có bề rộng cố định, thẳng hàng với mọi ô khác.
+fn number_field(input: &Entity<InputState>, width: f32, enabled: bool) -> Div {
+    div().flex_none().w(px(width)).child(
+        NumberInput::new(input)
+            .small()
+            .w_full()
+            .disabled(!enabled),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Giao diện
 // ---------------------------------------------------------------------------
@@ -145,23 +157,16 @@ pub fn render(
         .child(safety_card(inputs, p))
         .child(filters_card(state, inputs, p, cx))
         .child(output_card(state, p, cx))
-        .child(
-            // STAGE: thay bằng khối xem trước và xuất hàng loạt của Chặng 3.
-            div()
-                .text_size(px(12.))
-                .text_color(p.text_muted)
-                .child("Xem trước kết quả và xuất hàng loạt sẽ có ở Chặng 3."),
-        )
 }
 
 /// Khối 1: khoảng an toàn (Extension In / Out), đơn vị giây, cho phép số thập phân.
 fn safety_card(inputs: &ConvertInputs, p: &Palette) -> impl IntoElement {
-    let hint = div()
-        .text_size(px(12.))
-        .text_color(p.text_muted)
-        .child("Cộng thêm vào mỗi đoạn cắt");
+    let tip = widgets::info_tip(
+        "safety-info",
+        "Cộng thêm số giây dư trước điểm vào và sau điểm ra của mỗi đoạn cắt, để không cắt sát quá.",
+    );
 
-    widgets::panel(p, Glyph::Clock, "Khoảng an toàn", hint).child(
+    widgets::panel(p, Glyph::Clock, "Khoảng an toàn", tip).child(
         h_flex()
             .w_full()
             .flex_wrap()
@@ -177,12 +182,13 @@ fn edge_field(label: &'static str, input: &Entity<InputState>, p: &Palette) -> i
     h_flex()
         .gap(px(8.))
         .child(div().w(px(96.)).text_color(p.text_muted).child(label))
-        .child(NumberInput::new(input).small().w(px(116.)))
+        .child(number_field(input, 108., true))
         .child(div().text_color(p.text_muted).child("giây"))
 }
 
-/// Khối 2: bốn bộ lọc loại trừ clip không cần cắt (mặc định tắt cả bốn).
-/// Số bộ lọc đang bật luôn hiện ở đây, trên thanh trang và trên thanh trạng thái.
+/// Khối 2: bốn bộ lọc loại trừ clip không cần cắt (mặc định tắt cả bốn), xếp thành lưới
+/// ngang 2x2 gồm những ô cùng kích thước. Số bộ lọc đang bật luôn hiện ở đây, trên thanh
+/// trang và trên thanh trạng thái.
 fn filters_card(
     state: &AppState,
     inputs: &ConvertInputs,
@@ -210,17 +216,26 @@ fn filters_card(
             .on_click(send::<ClickEvent>(cx, UiEvent::DisableAllFilters)),
     );
 
-    let rows: Vec<AnyElement> = FilterKind::ALL
+    let tiles: Vec<AnyElement> = FilterKind::ALL
         .iter()
         .enumerate()
-        .map(|(index, &kind)| filter_row(index, kind, state, inputs, p, cx).into_any_element())
+        .map(|(index, &kind)| filter_tile(index, kind, state, inputs, p, cx).into_any_element())
         .collect();
 
-    widgets::panel(p, Glyph::Funnel, "Bộ lọc loại trừ", right).children(rows)
+    widgets::panel(p, Glyph::Funnel, "Bộ lọc loại trừ", right).child(
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(10.))
+            .children(tiles),
+    )
 }
 
-/// Một bộ lọc là một câu: công tắc, rồi phần mô tả, ô nhập số (nếu có) và đơn vị.
-fn filter_row(
+/// Một bộ lọc là một ô nằm ngang: công tắc, tên kèm phép so sánh, ô nhập số và đơn vị,
+/// rồi biểu tượng thông tin. Mọi cột đều có bề rộng cố định nên thẳng hàng giữa các ô.
+fn filter_tile(
     index: usize,
     kind: FilterKind,
     state: &AppState,
@@ -229,16 +244,39 @@ fn filter_row(
     cx: &mut Context<AppRoot>,
 ) -> impl IntoElement {
     let enabled = state.convert.filter(kind).enabled;
-    let has_input = inputs.filter_input(kind).is_some();
-    let text_color = if enabled { p.text } else { p.text_muted };
-    let last = index + 1 == FilterKind::ALL.len();
+    let border = if enabled { p.accent_soft } else { p.border };
+    let name_color = if enabled { p.text } else { p.text_muted };
+
+    let control: AnyElement = match inputs.filter_input(kind) {
+        Some(input) => h_flex()
+            .flex_none()
+            .w(px(CONTROL_WIDTH))
+            .gap(px(4.))
+            .child(number_field(input, FIELD_WIDTH, enabled))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(p.text_muted)
+                    .child(kind.trail()),
+            )
+            .into_any_element(),
+        None => div()
+            .flex_none()
+            .w(px(CONTROL_WIDTH))
+            .text_color(p.text_muted)
+            .child(kind.static_note())
+            .into_any_element(),
+    };
 
     h_flex()
-        .w_full()
+        .flex_1()
+        .min_w(px(TILE_MIN_WIDTH))
         .h(px(40.))
-        .gap(px(10.))
-        .px(px(14.))
-        .when(!last, |this| this.border_b_1().border_color(p.border))
+        .px(px(8.))
+        .gap(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(border)
         .child(
             Switch::new(("filter-switch", index))
                 .checked(enabled)
@@ -250,23 +288,20 @@ fn filter_row(
         .child(
             div()
                 .flex_none()
-                // Cố định bề rộng phần mô tả để các ô nhập số thẳng hàng với nhau.
-                .when(has_input, |this| this.w(px(206.)))
-                .text_color(text_color)
-                .child(kind.lead()),
+                .w(px(NAME_WIDTH))
+                .text_size(px(12.5))
+                .text_color(name_color)
+                .child(kind.short_name()),
         )
-        .when_some(inputs.filter_input(kind), |this, input| {
-            this.child(
-                NumberInput::new(input)
-                    .small()
-                    .w(px(112.))
-                    .disabled(!enabled),
-            )
-        })
-        .when(!kind.trail().is_empty(), |this| {
-            this.child(div().text_color(p.text_muted).child(kind.trail()))
-        })
+        .child(control)
+        .child(widgets::info_tip(("filter-info", index), kind.tooltip()))
 }
+
+// Kích thước các cột trong ô bộ lọc (điểm ảnh logic). Tổng bề rộng một ô khoảng 280.
+const NAME_WIDTH: f32 = 80.0;
+const FIELD_WIDTH: f32 = 80.0;
+const CONTROL_WIDTH: f32 = 114.0;
+const TILE_MIN_WIDTH: f32 = 282.0;
 
 /// Khối 3: nơi lưu file `.llc`.
 /// - Mặc định bật: lưu cạnh file media gốc của từng clip.
@@ -306,21 +341,14 @@ fn output_card(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> impl
                 .on_click(emit(cx, |on: &bool| UiEvent::SetSaveNextToSource(*on))),
         )
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("Lưu cạnh file media gốc"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.text_muted)
-                        .child("LosslessCut tự nhận file .llc khi mở video, kể cả footage ở nhiều ổ đĩa"),
-                ),
-        );
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Lưu cạnh file media gốc"),
+        )
+        .child(widgets::info_tip(
+            "output-info",
+            "LosslessCut tự nhận file .llc khi mở video, kể cả khi footage nằm rải rác ở nhiều ổ đĩa.",
+        ));
 
     let dir_row = h_flex()
         .w_full()

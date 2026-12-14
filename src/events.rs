@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use crate::state::{ExtendEdge, FilterKind, Page, TimelineId};
+use crate::state::{ConvertView, ExtendEdge, FilterKind, Page, PreviewFilter, TimelineId};
 
 #[derive(Clone, Debug)]
 pub enum UiEvent {
@@ -24,7 +24,7 @@ pub enum UiEvent {
     /// Xóa tất cả timeline khỏi danh sách.
     ClearTimelines,
 
-    // --- Chuyển đổi LLC: cấu hình (Chặng 2) ---
+    // --- Chuyển đổi LLC: cấu hình ---
     /// Đổi khoảng an toàn (giây) ở một đầu của đoạn cắt.
     SetExtend(ExtendEdge, f64),
     /// Bật/tắt một bộ lọc loại trừ.
@@ -39,4 +39,18 @@ pub enum UiEvent {
     PickOutputDir,
     /// Đặt (hoặc bỏ, với `None`) thư mục xuất dự phòng / chung.
     SetOutputDir(Option<PathBuf>),
+
+    // --- Chuyển đổi LLC: xem trước và chạy ---
+    /// Chuyển giữa các góc nhìn Cấu hình / Xem trước / Kết quả.
+    SetConvertView(ConvertView),
+    /// Đổi nhóm clip hiển thị ở góc nhìn Xem trước.
+    SetPreviewFilter(PreviewFilter),
+    /// Bấm "Chuyển đổi".
+    StartConvert,
+    /// Nhịp của bộ đếm thời gian: xử lý tiếp một file. Bản thật thay bằng báo cáo từ tác vụ nền.
+    ConvertTick,
+    /// Bấm "Hủy" khi đang chuyển đổi.
+    CancelConvert,
+    /// Bấm "Mở thư mục" ở kết quả.
+    OpenOutputDir(PathBuf),
 }

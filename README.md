@@ -6,8 +6,8 @@ Hai việc chính, đều dựa trên các file timeline đã nạp:
 1. Xuất file `.llc` cho LosslessCut từ những đoạn footage thực sự được dùng.
 2. Tìm clip quay thừa và chuyển vào khu vực chờ xóa an toàn.
 
-**Trạng thái: Chặng 2** (khung ứng dụng, nạp Timeline XML, cấu hình chuyển đổi LLC).
-Toàn bộ dữ liệu đang là giả lập (`MOCK`), chưa có logic thật.
+**Trạng thái: Chặng 3** (khung ứng dụng, nạp Timeline XML, toàn bộ tính năng Chuyển đổi LLC).
+Toàn bộ dữ liệu đang là giả lập (`MOCK`), chưa có logic đọc/ghi file thật.
 
 ## Chạy thử
 
@@ -29,20 +29,25 @@ Cửa sổ mặc định 960x640 (nhỏ nhất 900x600); bố cục được că
 
 Thử ngay:
 
-- Kéo vài file vào cửa sổ (`.xml`, `.fcpxml`, `.drp` hợp lệ; file khác hiện cảnh báo), hoặc bấm
-  "Chọn file…" (thêm file mẫu giả lập).
-- Ở trang "Chuyển đổi LLC": gõ số vào ô khoảng an toàn (nhận cả dấu phẩy "0,5"), bật vài bộ lọc
-  và xem số bộ lọc hiện ở thẻ, ở thanh trang (huy hiệu phễu) và ở dòng trạng thái; tắt "Lưu cạnh
-  file media gốc" mà chưa chọn thư mục để thấy cảnh báo.
+1. Kéo vài file vào cửa sổ (`.xml`, `.fcpxml`, `.drp` hợp lệ; file khác hiện cảnh báo), hoặc bấm
+   "Chọn file…" (thêm file mẫu giả lập). Mỗi timeline hợp lệ có vài chục đến vài trăm clip giả lập.
+2. Trang "Chuyển đổi LLC", tab **Cấu hình**: gõ khoảng an toàn (nhận cả dấu phẩy "0,5"), bật vài
+   bộ lọc và đổi giá trị; rê chuột vào biểu tượng thông tin để đọc giải thích.
+3. Tab **Xem trước**: mỗi clip là một dòng với thanh đoạn cắt; đổi khoảng an toàn hoặc bộ lọc rồi
+   quay lại để thấy danh sách "Sẽ xuất" / "Bỏ qua" đổi theo ngay.
+4. Bấm **Chuyển đổi** ở thanh dưới: tab **Kết quả** hiện tiến trình, số liệu và nhật ký (có dòng
+   ghi đè và lỗi giả lập); bấm "Hủy" giữa chừng để thử; xong thì thử "Mở thư mục".
+5. Tắt "Lưu cạnh file media gốc" mà chưa chọn thư mục để thấy nút Chuyển đổi bị khóa kèm lý do.
 
 ## Cấu trúc
 
 ```text
 src/
 ├─ main.rs          khởi động: application, assets, theme, cửa sổ 960x640
-├─ app.rs           AppRoot: giữ state, dispatch sự kiện, ghép bố cục
+├─ app.rs           AppRoot: giữ state, dispatch sự kiện, nhịp thời gian giả lập, ghép bố cục
 ├─ state.rs         DỮ LIỆU HIỂN THỊ (thuần Rust, không GPUI)
 ├─ events.rs        SỰ KIỆN TƯƠNG TÁC (UiEvent)
+├─ plan.rs          kế hoạch xuất .llc: cộng khoảng an toàn, gộp đoạn, đánh giá bộ lọc (thuần Rust)
 ├─ controller.rs    xử lý sự kiện: cập nhật state, gọi backend (thuần Rust)
 ├─ backend/
 │  ├─ mod.rs        trait `Backend`  ← ĐIỂM GHÉP BACKEND THẬT
@@ -51,10 +56,14 @@ src/
 └─ ui/              THÀNH PHẦN GIAO DIỆN
    ├─ mod.rs            `send` / `emit`: phát UiEvent từ giao diện
    ├─ source_panel.rs   cột trái: nạp Timeline XML dùng chung
-   ├─ workspace.rs      cột phải: tiêu đề, dải nguồn dữ liệu, định tuyến theo trang
-   ├─ convert_page.rs   trang Chuyển đổi LLC: khoảng an toàn, 4 bộ lọc, nơi lưu
+   ├─ workspace.rs      cột phải: định tuyến theo trang, tiêu đề, dải nguồn dữ liệu
+   ├─ convert/          trang Chuyển đổi LLC
+   │  ├─ mod.rs           bố cục, hàng tab Cấu hình / Xem trước / Kết quả
+   │  ├─ config.rs        khoảng an toàn, lưới bộ lọc 2x2, nơi lưu; các ô nhập số
+   │  ├─ preview.rs       danh sách xem trước với thanh đoạn cắt
+   │  └─ result.rs        kết quả, nhật ký, thanh hành động (nút Chuyển đổi)
    ├─ page_bar.rs       thanh chuyển trang + trạng thái (đáy cửa sổ)
-   ├─ widgets.rs        mảnh nhỏ dùng lại (logo, badge, thẻ...)
+   ├─ widgets.rs        mảnh nhỏ dùng lại (logo, badge, thẻ, biểu tượng thông tin...)
    └─ icons.rs          icon SVG nhúng sẵn
 ```
 
@@ -66,30 +75,43 @@ thao tác ─▶ UiEvent ─▶ AppRoot::dispatch ─▶ Controller::handle ─�
 AppRoot::render đọc AppState ─▶ ui::* dựng giao diện
 ```
 
+Phần xem trước: `plan::build` chạy ở mỗi lần vẽ, đọc `ClipFacts` (dữ kiện từ backend) cùng
+`ConvertSettings` rồi trả về quyết định cho từng clip. Đây là quy tắc của ứng dụng nên giữ
+nguyên khi nối backend thật; backend chỉ cần cung cấp `ClipFacts` đúng.
+
 Ô nhập số: `ConvertInputs` giữ các `InputState` của GPUI Kit (bộ đệm soạn thảo, chỉ thuộc về
 giao diện). Gõ xong thì `watch` đổi chữ thành số và phát `UiEvent::SetExtend` hoặc
-`UiEvent::SetFilterValue`; giá trị chuẩn nằm ở `AppState.convert`.
+`UiEvent::SetFilterValue`; giá trị chuẩn nằm ở `AppState.convert`. Mỗi ô được bọc trong khung
+có bề rộng cố định (`number_field`) để các ô luôn bằng nhau và thẳng hàng.
+
+Kích thước các cột trong lưới bộ lọc là các hằng số ở cuối `ui/convert/config.rs`
+(`NAME_WIDTH`, `FIELD_WIDTH`, `CONTROL_WIDTH`, `TILE_MIN_WIDTH`) nếu cần chỉnh cho khớp với
+phông chữ của máy bạn.
 
 ## Điểm ghép backend
 
 Tìm nhanh bằng `grep -rnE "BACKEND|OS-HOOK|MOCK|STAGE" src`.
 
-| Nhãn      | Ở đâu                                          | Việc cần làm                                                    |
-|-----------|-------------------------------------------------|-----------------------------------------------------------------|
-| `BACKEND` | `backend/mod.rs`, `Backend::inspect_timeline`   | Đọc file FCP7 XML / FCPXML / DRP, trả `TimelineInspection`     |
-| `BACKEND` | `app.rs`, `AppRoot::new`                        | Đổi `MockBackend` thành backend thật (một dòng)                 |
-| `BACKEND` | `controller.rs`, `add_timelines`                | Chạy nền và dùng `TimelineStatus::Reading` nếu file nặng        |
-| `BACKEND` | `state.rs`, `ConvertSettings`                   | Chặng 3: lệnh xuất .llc đọc cấu hình ở đây                       |
-| `OS-HOOK` | `app.rs`, `dispatch(PickTimelines)`             | Thay file mẫu bằng hộp thoại chọn file của hệ điều hành        |
-| `OS-HOOK` | `app.rs`, `dispatch(PickOutputDir)`             | Thay thư mục mẫu bằng hộp thoại chọn thư mục                    |
-| `MOCK`    | `backend/mock.rs`                               | Xóa khi đã có backend thật                                      |
-| `STAGE`   | `ui/convert_page.rs`, `ui/workspace.rs`         | Thay bằng giao diện thật của Chặng 3 và Chặng 4-5               |
+| Nhãn      | Ở đâu                                          | Việc cần làm                                                              |
+|-----------|-------------------------------------------------|---------------------------------------------------------------------------|
+| `BACKEND` | `backend/mod.rs`, `Backend::inspect_timeline`   | Đọc FCP7 XML / FCPXML / DRP, trả `ClipFacts` của từng clip                |
+| `BACKEND` | `backend/mod.rs`, `Backend::export_llc`         | Ghi file `.llc` thật; báo `Overwrote` nếu file đã tồn tại                 |
+| `BACKEND` | `app.rs`, `AppRoot::new`                        | Đổi `MockBackend` thành backend thật (một dòng)                           |
+| `BACKEND` | `app.rs`, `start_ticker`                        | Bỏ vòng lặp nhịp thời gian; chạy ghi file ở tác vụ nền và phát `UiEvent` |
+| `BACKEND` | `controller.rs`, `add_timelines`                | Chạy nền và dùng `TimelineStatus::Reading` nếu file nặng                  |
+| `BACKEND` | `plan.rs`, `llc_file_name`                      | Kiểm tra quy ước tên `<tên>-proj.llc` với bản LosslessCut bạn dùng        |
+| `OS-HOOK` | `app.rs`, `dispatch(PickTimelines)`             | Thay file mẫu bằng hộp thoại chọn file của hệ điều hành                  |
+| `OS-HOOK` | `app.rs`, `dispatch(PickOutputDir)`             | Thay thư mục mẫu bằng hộp thoại chọn thư mục                              |
+| `OS-HOOK` | `controller.rs`, `OpenOutputDir`                | Mở thư mục bằng trình quản lý file của hệ điều hành                       |
+| `MOCK`    | `backend/mock.rs`                               | Xóa khi đã có backend thật                                                |
+| `STAGE`   | `ui/workspace.rs`, `cleanup_view`               | Thay bằng giao diện thật của Chặng 4-5                                    |
+| `STAGE`   | `ui/convert/preview.rs`                         | Danh sách chưa ảo hóa (tối đa 300 dòng); dùng danh sách ảo hóa ở Chặng 5  |
 
 ## Lộ trình
 
 1. **Nền tảng và nguồn Timeline XML** (xong).
 2. **Chuyển đổi LLC, cấu hình** (xong): khoảng an toàn, 4 bộ lọc loại trừ kèm huy hiệu số bộ lọc đang bật, nơi lưu file `.llc`.
-3. **Chuyển đổi LLC, xem trước và kết quả**: danh sách xem trước từng clip, xuất hàng loạt có tiến trình, nhật ký, nút mở thư mục.
-4. **Dọn dẹp clip, chọn thư mục và quét**: danh sách thư mục rà soát, quét đối chiếu có tiến trình.
-5. **Dọn dẹp clip, xem trước và khu vực chờ xóa**: chọn/bỏ chọn từng file, dung lượng giải phóng, chuyển vào khu vực chờ xóa, khôi phục.
-6. **Hoàn thiện**: thông báo, hộp thoại xác nhận, phím tắt, trạng thái lỗi/trống, nối backend thật.
+3. **Chuyển đổi LLC, xem trước và kết quả** (xong): bố cục ngang cho bộ lọc, danh sách xem trước với thanh đoạn cắt, nút Chuyển đổi nhiều trạng thái, tiến trình, nhật ký, nút mở thư mục.
+4. **Dọn dẹp clip, chọn thư mục và quét**: danh sách thư mục rà soát (cảnh báo trùng cha-con), nút Quét và so sánh có tiến trình.
+5. **Dọn dẹp clip, xem trước và di chuyển**: danh sách clip thừa ảo hóa cho hàng nghìn file, ghép file đi kèm (sidecar), chọn/bỏ chọn, tìm nhanh, cảnh báo khi tỷ lệ "chưa dùng" quá cao, bước xác nhận, di chuyển vào `_ChuaSuDung`, nút mở thư mục.
+6. **Hoàn thiện**: ghi nhớ thiết lập (khoảng an toàn, bộ lọc, nơi lưu), thông báo, hộp thoại xác nhận, phím tắt, trạng thái lỗi/trống, nối backend thật.

@@ -2,7 +2,8 @@
 //!
 //! Chỉ nhận dữ liệu đã chuẩn bị sẵn cùng `Palette`; không biết gì về `AppState` hay `UiEvent`.
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::*;
 
 use crate::theme::Palette;
@@ -74,4 +75,14 @@ pub fn panel(p: &Palette, glyph: Glyph, title: &'static str, right: impl IntoEle
             )
             .child(right),
     )
+}
+
+/// Biểu tượng thông tin: rê chuột vào để xem giải thích đầy đủ (tooltip).
+/// Giữ màn hình gọn: giải thích dài nằm ở đây, không viết thẳng lên giao diện.
+pub fn info_tip(id: impl Into<ElementId>, text: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(icon(Glyph::Info))
+        .tooltip(text)
 }

@@ -17,6 +17,7 @@ pub enum Glyph {
     Alert,
     Clock,
     Funnel,
+    Info,
 }
 
 macro_rules! lucide {
@@ -91,6 +92,11 @@ impl Glyph {
             ),
             Glyph::Funnel => lucide!(
                 r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#,
+            ),
+            Glyph::Info => lucide!(
+                r#"<circle cx="12" cy="12" r="10"/>"#,
+                r#"<path d="M12 16v-4"/>"#,
+                r#"<path d="M12 8h.01"/>"#,
             ),
         }
     }

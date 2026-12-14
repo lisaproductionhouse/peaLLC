@@ -1,12 +1,13 @@
-//! MOCK: backend giả lập cho Chặng 1.
+//! MOCK: backend giả lập.
 //!
 //! Không đọc nội dung file; chỉ dựa vào tên và phần mở rộng để tạo kết quả ổn định
-//! (cùng một tên file luôn ra cùng số clip). Xóa module này khi đã có backend thật.
+//! (cùng một tên file luôn ra cùng danh sách clip). Xóa module này khi đã có backend thật.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Backend, TimelineInspection};
+use super::{Backend, ExportOutcome, TimelineInspection};
+use crate::state::{ClipFacts, ExportJob};
 
 pub struct MockBackend;
 
@@ -39,8 +40,9 @@ impl Backend for MockBackend {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let count = 12 + fnv1a(&name) % 160;
                 TimelineInspection::Valid {
-                    clip_count: 12 + fnv1a(&name) % 160,
+                    clips: mock_clips(&name, count),
                 }
             }
             "" => TimelineInspection::Invalid {
@@ -51,7 +53,99 @@ impl Backend for MockBackend {
             },
         }
     }
+
+    fn export_llc(&self, job: &ExportJob) -> ExportOutcome {
+        // Khoảng 8% ghi đè, 3% lỗi, còn lại tạo mới: đủ để thấy cả ba kiểu dòng nhật ký.
+        match fnv1a(&job.clip_name) % 37 {
+            0..=2 => ExportOutcome::Overwrote,
+            3 => ExportOutcome::Failed("Không có quyền ghi vào thư mục".to_string()),
+            _ => ExportOutcome::Created,
+        }
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Dữ liệu clip giả lập
+// ---------------------------------------------------------------------------
+
+const FOOTAGE_FOLDERS: [&str; 3] = ["D:/Footage/Cam_A", "D:/Footage/Cam_B", "E:/Rushes/Drone"];
+
+/// Sinh danh sách clip giả lập, ổn định theo tên file timeline.
+fn mock_clips(timeline_name: &str, count: u32) -> Vec<ClipFacts> {
+    let mut rng = Rng::new(fnv1a(timeline_name));
+    let prefix = timeline_name
+        .chars()
+        .find(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or('A');
+    let reel = 1 + rng.next() % 9;
+
+    (1..=count)
+        .map(|n| {
+            let name = format!("{prefix}{reel:03}_C{n:03}.mov");
+
+            // Phân bố lệch về phía nhỏ: nhiều clip ngắn và nhẹ, ít clip dài và nặng.
+            let size_roll = rng.unit();
+            let length_roll = rng.unit();
+            let size_mb = 30.0 + size_roll * size_roll * 7000.0;
+            let total_secs = 8.0 + length_roll * length_roll * 900.0;
+
+            // Chọn ngẫu nhiên các điểm cắt rồi ghép cặp thành những đoạn không chồng nhau.
+            let segment_count = 1 + (rng.next() % 6) as usize;
+            let mut cuts: Vec<f64> = (0..segment_count * 2)
+                .map(|_| rng.unit() * total_secs)
+                .collect();
+            cuts.sort_by(|a, b| a.total_cmp(b));
+            let mut segments: Vec<(f64, f64)> = cuts
+                .chunks(2)
+                .map(|pair| (pair[0], pair[1]))
+                .filter(|(start, end)| end - start >= 0.5)
+                .collect();
+            if segments.is_empty() {
+                segments.push((0.0, total_secs.min(2.0)));
+            }
+
+            let folder = FOOTAGE_FOLDERS[(rng.next() as usize) % FOOTAGE_FOLDERS.len()];
+            let source_found = rng.next() % 10 != 0;
+
+            ClipFacts {
+                source: PathBuf::from(format!("{folder}/{name}")),
+                name,
+                source_found,
+                size_mb,
+                total_secs,
+                segments,
+            }
+        })
+        .collect()
+}
+
+/// Bộ sinh số giả ngẫu nhiên xorshift32: đủ cho dữ liệu mẫu, không cần thêm thư viện.
+struct Rng(u32);
+
+impl Rng {
+    fn new(seed: u32) -> Self {
+        Self(seed | 1)
+    }
+
+    fn next(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+
+    /// Số thực trong khoảng 0..=1.
+    fn unit(&mut self) -> f64 {
+        f64::from(self.next()) / f64::from(u32::MAX)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hộp thoại hệ điều hành giả lập
+// ---------------------------------------------------------------------------
 
 const SAMPLE_FILES: [&str; 6] = [
     "D:/Phim/BienGioi/Timeline_Tap1_v3.xml",
@@ -92,7 +186,7 @@ pub fn pick_output_dir() -> Option<PathBuf> {
     Some(PathBuf::from(SAMPLE_OUTPUT_DIRS[index % SAMPLE_OUTPUT_DIRS.len()]))
 }
 
-/// Băm FNV-1a nhỏ gọn để số clip giả lập ổn định theo tên file.
+/// Băm FNV-1a nhỏ gọn để dữ liệu giả lập ổn định theo tên.
 fn fnv1a(text: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for byte in text.bytes() {

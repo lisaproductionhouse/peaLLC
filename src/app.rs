@@ -9,11 +9,12 @@
 //! │ Timeline XML │                                             │
 //! │ (dùng chung) │                                             │
 //! ├──────────────┴─────────────────────────────────────────────┤
-//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.2.0│
+//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.3.0│
 //! └────────────────────────────────────────────────────────────┘
 //! ```
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
@@ -24,7 +25,10 @@ use crate::events::UiEvent;
 use crate::state::AppState;
 use crate::theme::Palette;
 use crate::ui;
-use crate::ui::convert_page::ConvertInputs;
+use crate::ui::convert::ConvertInputs;
+
+/// Nhịp của bộ đếm thời gian giả lập tiến trình chuyển đổi (mỗi nhịp xử lý một file).
+const TICK_MS: u64 = 40;
 
 pub struct AppRoot {
     state: AppState,
@@ -34,6 +38,8 @@ pub struct AppRoot {
     convert_inputs: ConvertInputs,
     /// Giữ các đăng ký lắng nghe ô nhập; thả đi là ngừng nhận sự kiện.
     _subscriptions: Vec<Subscription>,
+    /// Vòng lặp nhịp thời gian của lần chuyển đổi đang chạy; thả đi (đặt `None`) là hủy vòng lặp.
+    ticker: Option<Task<()>>,
 }
 
 impl AppRoot {
@@ -52,6 +58,7 @@ impl AppRoot {
             controller,
             convert_inputs,
             _subscriptions: subscriptions,
+            ticker: None,
         }
     }
 
@@ -76,9 +83,50 @@ impl AppRoot {
                         .handle(&mut self.state, UiEvent::SetOutputDir(Some(dir)));
                 }
             }
+            UiEvent::StartConvert => {
+                self.controller.handle(&mut self.state, UiEvent::StartConvert);
+                if self.state.run.is_running() {
+                    self.start_ticker(cx);
+                }
+            }
+            UiEvent::CancelConvert => {
+                self.controller
+                    .handle(&mut self.state, UiEvent::CancelConvert);
+                // Thả `Task` là hủy vòng lặp nhịp thời gian.
+                self.ticker = None;
+            }
             other => self.controller.handle(&mut self.state, other),
         }
         cx.notify();
+    }
+
+    /// MOCK: mô phỏng việc xuất file kéo dài bằng một vòng lặp nhịp thời gian. Bản thật: chạy
+    /// việc ghi file ở tác vụ nền (`cx.background_spawn`) rồi phát `UiEvent` báo từng file xong,
+    /// khi đó không cần vòng lặp này nữa.
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(TICK_MS))
+                    .await;
+
+                // `update` báo lỗi khi cửa sổ đã đóng; coi như hết việc.
+                let keep_going = this
+                    .update(cx, |root, cx| root.tick_convert(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Một nhịp: xử lý thêm một file. Trả về `true` nếu còn việc để làm tiếp.
+    fn tick_convert(&mut self, cx: &mut Context<Self>) -> bool {
+        self.controller
+            .handle(&mut self.state, UiEvent::ConvertTick);
+        cx.notify();
+        self.state.run.is_running()
     }
 }
 

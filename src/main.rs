@@ -19,6 +19,7 @@ mod app;
 mod backend;
 mod controller;
 mod events;
+mod plan;
 mod state;
 mod theme;
 mod ui;

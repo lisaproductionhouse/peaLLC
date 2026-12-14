@@ -43,6 +43,8 @@ pub struct Palette {
     pub accent_active: Hsla,
     pub on_accent: Hsla,
     pub accent_wash: Hsla,
+    /// Nền xanh đậm hơn `accent_wash`: phần khoảng an toàn trên thanh đoạn cắt.
+    pub accent_soft: Hsla,
     pub selection: Hsla,
 
     // Ngữ nghĩa.
@@ -79,6 +81,7 @@ impl Palette {
             accent_active: solid(0x79C48C),
             on_accent: solid(0x0E2016),
             accent_wash: alpha(0x8ED1A01F),
+            accent_soft: alpha(0x8ED1A05C),
             selection: alpha(0x8ED1A040),
 
             warning: solid(0xE6B65C),
