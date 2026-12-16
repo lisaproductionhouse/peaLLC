@@ -6,11 +6,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::backend::{Backend, ExportOutcome, TimelineInspection};
+use crate::cleanup;
 use crate::events::UiEvent;
-use crate::plan;
+use crate::plan::{self, format_size};
 use crate::state::{
-    AppState, ConvertRun, ConvertSettings, ConvertView, ExtendEdge, FilterKind, LogLine,
-    RunProgress, StatusMessage, TimelineEntry, TimelineId, TimelineStatus, Tone, EXTEND_SPEC,
+    AppState, CleanupView, ConvertRun, ConvertSettings, ConvertView, ExtendEdge, FilterKind,
+    FolderId, LogLine, Page, RunProgress, ScanFolder, ScanProgress, ScanRun, StatusMessage,
+    TimelineEntry, TimelineId, TimelineStatus, Tone, EXTEND_SPEC,
 };
 
 pub struct Controller {
@@ -30,12 +32,12 @@ impl Controller {
         match event {
             UiEvent::SelectPage(page) => state.page = page,
 
-            // `PickTimelines` và `PickOutputDir` cần hộp thoại của hệ điều hành nên do
-            // `AppRoot` đổi thành `DropPaths` / `SetOutputDir` trước khi tới đây
-            // (xem OS-HOOK trong app.rs).
-            UiEvent::PickTimelines | UiEvent::PickOutputDir => {}
+            // `PickTimelines`, `PickOutputDir` và `PickScanFolder` cần hộp thoại của hệ điều
+            // hành nên do `AppRoot` đổi thành `DropPaths` / `SetOutputDir` / `AddScanFolders`
+            // trước khi tới đây (xem OS-HOOK trong app.rs).
+            UiEvent::PickTimelines | UiEvent::PickOutputDir | UiEvent::PickScanFolder => {}
 
-            UiEvent::DropPaths(paths) => self.add_timelines(state, paths),
+            UiEvent::DropPaths(paths) => self.handle_drop(state, paths),
             UiEvent::RemoveTimeline(id) => remove_timeline(state, id),
             UiEvent::ClearTimelines => clear_timelines(state),
 
@@ -82,6 +84,51 @@ impl Controller {
                     Tone::Info,
                     format!("Mở thư mục {} (giả lập)", dir.display()),
                 );
+            }
+
+            UiEvent::SetCleanupView(view) => state.cleanup_view = view,
+            UiEvent::AddScanFolders(paths) => add_scan_folders(state, paths),
+            UiEvent::RemoveScanFolder(id) => remove_scan_folder(state, id),
+            UiEvent::ClearScanFolders => clear_scan_folders(state),
+            UiEvent::StartScan => self.start_scan(state),
+            UiEvent::ScanTick => tick_scan(state),
+            UiEvent::CancelScan => cancel_scan(state),
+        }
+    }
+
+    /// Xử lý file/thư mục được thả vào cửa sổ. Ở trang Dọn dẹp clip, thư mục được thêm làm thư
+    /// mục rà soát còn file vẫn được nạp làm timeline; ở trang khác, mọi thứ coi là timeline.
+    fn handle_drop(&self, state: &mut AppState, paths: Vec<PathBuf>) {
+        if state.page != Page::Cleanup {
+            self.add_timelines(state, paths);
+            return;
+        }
+
+        let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .into_iter()
+            .partition(|path| self.backend.is_directory(path));
+        if !files.is_empty() {
+            self.add_timelines(state, files);
+        }
+        if !dirs.is_empty() {
+            add_scan_folders(state, dirs);
+        }
+    }
+
+    /// Bắt đầu quét: liệt kê file của các thư mục rồi xếp hàng đối chiếu.
+    fn start_scan(&self, state: &mut AppState) {
+        if state.scan.is_running() {
+            return;
+        }
+
+        match cleanup::prepare(state, self.backend.as_ref()) {
+            Err(reason) => state.status = StatusMessage::new(Tone::Warning, reason),
+            Ok(progress) => {
+                let total = progress.total;
+                state.scan = ScanRun::Running(progress);
+                state.cleanup_view = CleanupView::Folders;
+                state.status =
+                    StatusMessage::new(Tone::Info, format!("Đang quét 0/{total} file…"));
             }
         }
     }
@@ -183,6 +230,9 @@ impl Controller {
             added += 1;
         }
 
+        if added > 0 {
+            invalidate_scan(state);
+        }
         state.status = summarize_import(added, skipped, warnings);
     }
 }
@@ -242,9 +292,158 @@ fn finish_convert(state: &mut AppState, progress: RunProgress, cancelled: bool) 
     state.run = ConvertRun::Finished(report);
 }
 
+/// Kết quả quét đã cũ khi danh sách timeline hoặc thư mục đổi: bỏ đi để không hiển thị sai.
+fn invalidate_scan(state: &mut AppState) {
+    if matches!(state.scan, ScanRun::Finished(_)) {
+        state.scan = ScanRun::Idle;
+    }
+}
+
+fn add_scan_folders(state: &mut AppState, paths: Vec<PathBuf>) {
+    if state.scan.is_running() {
+        state.status = StatusMessage::new(
+            Tone::Warning,
+            "Đang quét: hãy đợi quét xong hoặc hủy trước khi đổi danh sách thư mục",
+        );
+        return;
+    }
+
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    for path in paths {
+        if state.has_folder(&path) {
+            skipped += 1;
+            continue;
+        }
+        let id = state.next_folder_id();
+        state.folders.push(ScanFolder {
+            id,
+            path,
+            last_files: None,
+        });
+        added += 1;
+    }
+
+    if added == 0 {
+        state.status = StatusMessage::new(Tone::Warning, "Thư mục đã có trong danh sách");
+        return;
+    }
+
+    invalidate_scan(state);
+
+    let mut text = format!("Đã thêm {added} thư mục");
+    if skipped > 0 {
+        text.push_str(&format!(", bỏ qua {skipped} thư mục trùng"));
+    }
+    let nested = !cleanup::nested_pairs(&state.folders).is_empty();
+    if nested {
+        text.push_str(". Có thư mục lồng nhau: file chung chỉ được quét một lần");
+    }
+    let tone = if nested { Tone::Warning } else { Tone::Success };
+    state.status = StatusMessage::new(tone, text);
+}
+
+fn remove_scan_folder(state: &mut AppState, id: FolderId) {
+    if state.scan.is_running() {
+        return;
+    }
+    if let Some(index) = state.folders.iter().position(|folder| folder.id == id) {
+        let removed = state.folders.remove(index);
+        invalidate_scan(state);
+        state.status = StatusMessage::new(
+            Tone::Info,
+            format!("Đã bỏ thư mục “{}” khỏi danh sách", removed.path.display()),
+        );
+    }
+}
+
+fn clear_scan_folders(state: &mut AppState) {
+    if state.scan.is_running() || state.folders.is_empty() {
+        return;
+    }
+    let count = state.folders.len();
+    state.folders.clear();
+    invalidate_scan(state);
+    state.status = StatusMessage::new(Tone::Info, format!("Đã bỏ {count} thư mục khỏi danh sách"));
+}
+
+/// Đối chiếu thêm một đợt file. Bản giả lập gọi hàm này theo nhịp thời gian; bản thật nên để
+/// tác vụ nền duyệt đĩa rồi báo về tiến độ.
+fn tick_scan(state: &mut AppState) {
+    if !state.scan.is_running() {
+        return;
+    }
+    let ScanRun::Running(mut progress) = std::mem::take(&mut state.scan) else {
+        return;
+    };
+
+    if cleanup::advance(&mut progress) {
+        finish_scan(state, progress, false);
+    } else {
+        state.status = StatusMessage::new(
+            Tone::Info,
+            format!("Đang quét {}/{} file…", progress.done, progress.total),
+        );
+        state.scan = ScanRun::Running(progress);
+    }
+}
+
+fn cancel_scan(state: &mut AppState) {
+    if !state.scan.is_running() {
+        return;
+    }
+    if let ScanRun::Running(progress) = std::mem::take(&mut state.scan) {
+        finish_scan(state, progress, true);
+    }
+}
+
+fn finish_scan(state: &mut AppState, progress: ScanProgress, cancelled: bool) {
+    // Lần quét đầy đủ thì ghi lại số file của từng thư mục để hiện ở danh sách.
+    if !cancelled {
+        for (id, files) in &progress.folder_files {
+            if let Some(folder) = state.folders.iter_mut().find(|folder| folder.id == *id) {
+                folder.last_files = Some(*files);
+            }
+        }
+    }
+
+    let report = progress.into_report(cancelled);
+
+    let (tone, text) = if cancelled {
+        (
+            Tone::Info,
+            format!("Đã hủy quét sau {} file", report.scanned),
+        )
+    } else if report.unused.is_empty() {
+        (
+            Tone::Success,
+            format!("Quét xong {} file: không có clip nào chưa dùng", report.scanned),
+        )
+    } else {
+        let tone = if report.unused_ratio() > cleanup::UNUSED_WARN_RATIO {
+            Tone::Warning
+        } else {
+            Tone::Success
+        };
+        (
+            tone,
+            format!(
+                "Quét xong {} file: {} clip chưa dùng ({})",
+                report.scanned,
+                report.unused.len(),
+                format_size(report.unused_mb)
+            ),
+        )
+    };
+
+    state.status = StatusMessage::new(tone, text);
+    state.scan = ScanRun::Finished(report);
+}
+
 fn remove_timeline(state: &mut AppState, id: TimelineId) {
     if let Some(index) = state.timelines.iter().position(|entry| entry.id == id) {
         let removed = state.timelines.remove(index);
+        invalidate_scan(state);
         state.status = StatusMessage::new(
             Tone::Info,
             format!("Đã xóa “{}” khỏi danh sách", removed.file_name),
@@ -258,6 +457,7 @@ fn clear_timelines(state: &mut AppState) {
         return;
     }
     state.timelines.clear();
+    invalidate_scan(state);
     state.status = StatusMessage::new(Tone::Info, format!("Đã xóa {count} timeline khỏi danh sách"));
 }
 

@@ -9,7 +9,7 @@
 //! │ Timeline XML │                                             │
 //! │ (dùng chung) │                                             │
 //! ├──────────────┴─────────────────────────────────────────────┤
-//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.3.0│
+//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.4.0│
 //! └────────────────────────────────────────────────────────────┘
 //! ```
 
@@ -40,6 +40,8 @@ pub struct AppRoot {
     _subscriptions: Vec<Subscription>,
     /// Vòng lặp nhịp thời gian của lần chuyển đổi đang chạy; thả đi (đặt `None`) là hủy vòng lặp.
     ticker: Option<Task<()>>,
+    /// Như `ticker` nhưng cho lần quét thư mục của trang Dọn dẹp clip.
+    scan_ticker: Option<Task<()>>,
 }
 
 impl AppRoot {
@@ -59,6 +61,7 @@ impl AppRoot {
             convert_inputs,
             _subscriptions: subscriptions,
             ticker: None,
+            scan_ticker: None,
         }
     }
 
@@ -82,6 +85,25 @@ impl AppRoot {
                     self.controller
                         .handle(&mut self.state, UiEvent::SetOutputDir(Some(dir)));
                 }
+            }
+            UiEvent::PickScanFolder => {
+                // OS-HOOK: hiện đang MOCK (chọn thư mục footage mẫu). Bản thật: hộp thoại chọn
+                // thư mục (`App::prompt_for_paths` với `directories: true`, `multiple: true`), xong
+                // thì gọi `self.dispatch(UiEvent::AddScanFolders(dirs), cx)`.
+                if let Some(dir) = backend::mock::pick_scan_folder() {
+                    self.controller
+                        .handle(&mut self.state, UiEvent::AddScanFolders(vec![dir]));
+                }
+            }
+            UiEvent::StartScan => {
+                self.controller.handle(&mut self.state, UiEvent::StartScan);
+                if self.state.scan.is_running() {
+                    self.start_scan_ticker(cx);
+                }
+            }
+            UiEvent::CancelScan => {
+                self.controller.handle(&mut self.state, UiEvent::CancelScan);
+                self.scan_ticker = None;
             }
             UiEvent::StartConvert => {
                 self.controller.handle(&mut self.state, UiEvent::StartConvert);
@@ -119,6 +141,32 @@ impl AppRoot {
                 }
             }
         }));
+    }
+
+    /// MOCK: như `start_ticker` nhưng cho việc quét thư mục. Bản thật: duyệt đĩa ở tác vụ nền
+    /// rồi phát `UiEvent` báo tiến độ.
+    fn start_scan_ticker(&mut self, cx: &mut Context<Self>) {
+        self.scan_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(TICK_MS))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| root.tick_scan(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Một nhịp quét: đối chiếu thêm một đợt file. Trả về `true` nếu còn việc để làm tiếp.
+    fn tick_scan(&mut self, cx: &mut Context<Self>) -> bool {
+        self.controller.handle(&mut self.state, UiEvent::ScanTick);
+        cx.notify();
+        self.state.scan.is_running()
     }
 
     /// Một nhịp: xử lý thêm một file. Trả về `true` nếu còn việc để làm tiếp.

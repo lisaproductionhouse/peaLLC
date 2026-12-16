@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use crate::state::{ClipFacts, ExportJob};
+use crate::state::{ClipFacts, ExportJob, MediaFile};
 
 pub mod mock;
 
@@ -54,4 +54,16 @@ pub trait Backend: Send + Sync {
     /// `Overwrote` nếu file đã tồn tại. Việc nặng nên chạy nền; ở bản giả lập mỗi lần gọi là
     /// một "tick" của bộ đếm thời gian trong `AppRoot`.
     fn export_llc(&self, job: &ExportJob) -> ExportOutcome;
+
+    /// BACKEND (Chặng 4): liệt kê mọi file media (kể cả trong thư mục con) của một thư mục,
+    /// kèm các file đi kèm (sidecar) của từng clip như `.xml`, `.thm`, `.xmp`, `.srt`.
+    ///
+    /// Bản thật cần bỏ qua thư mục `_ChuaSuDung` (file đã dọn từ trước) và nên chạy nền vì
+    /// duyệt ổ đĩa lớn có thể mất nhiều giây.
+    fn list_media(&self, folder: &Path) -> Vec<MediaFile>;
+
+    /// `path` có phải một thư mục không? Dùng khi người dùng thả thứ gì đó vào cửa sổ.
+    fn is_directory(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
 }

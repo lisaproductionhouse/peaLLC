@@ -33,12 +33,12 @@ const COL_RESULT: f32 = 112.0;
 
 pub fn render(
     state: &AppState,
-    plans: &PlanSet<'_>,
+    plans: &PlanSet,
     p: &Palette,
     cx: &mut Context<AppRoot>,
 ) -> impl IntoElement {
     let filter = state.preview_filter;
-    let visible: Vec<&PlanItem<'_>> = plans
+    let visible: Vec<&PlanItem> = plans
         .items
         .iter()
         .filter(|item| matches_filter(filter, item))
@@ -100,7 +100,7 @@ pub fn render(
         .child(widgets::card(p).child(header_row(p)).child(list))
 }
 
-fn matches_filter(filter: PreviewFilter, item: &PlanItem<'_>) -> bool {
+fn matches_filter(filter: PreviewFilter, item: &PlanItem) -> bool {
     match filter {
         PreviewFilter::All => true,
         PreviewFilter::Export => item.plan.decision == Decision::Export,
@@ -179,7 +179,7 @@ fn header_row(p: &Palette) -> impl IntoElement {
         .child(title("Kết quả").w(px(COL_RESULT)))
 }
 
-fn clip_row(index: usize, item: &PlanItem<'_>, p: &Palette) -> impl IntoElement {
+fn clip_row(index: usize, item: &PlanItem, p: &Palette) -> impl IntoElement {
     let exported = item.plan.decision == Decision::Export;
     let name_color = if exported { p.text } else { p.text_muted };
     let hover_bg = p.hover;
@@ -232,7 +232,7 @@ fn clip_row(index: usize, item: &PlanItem<'_>, p: &Palette) -> impl IntoElement 
 
 /// Thanh đoạn cắt: nét nhạt là các đoạn sau khi cộng khoảng an toàn và gộp, nét đậm là đoạn
 /// thực sự dùng trên timeline.
-fn segment_bar(item: &PlanItem<'_>, p: &Palette) -> impl IntoElement {
+fn segment_bar(item: &PlanItem, p: &Palette) -> impl IntoElement {
     let exported = item.plan.decision == Decision::Export;
     let (solid, soft) = if exported {
         (p.accent, p.accent_soft)

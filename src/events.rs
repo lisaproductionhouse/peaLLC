@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use crate::state::{ConvertView, ExtendEdge, FilterKind, Page, PreviewFilter, TimelineId};
+use crate::state::{
+    CleanupView, ConvertView, ExtendEdge, FilterKind, FolderId, Page, PreviewFilter, TimelineId,
+};
 
 #[derive(Clone, Debug)]
 pub enum UiEvent {
@@ -53,4 +55,22 @@ pub enum UiEvent {
     CancelConvert,
     /// Bấm "Mở thư mục" ở kết quả.
     OpenOutputDir(PathBuf),
+
+    // --- Dọn dẹp clip ---
+    /// Chuyển giữa các góc nhìn Thư mục / Clip thừa / Kết quả.
+    SetCleanupView(CleanupView),
+    /// Bấm "Thêm thư mục…" ở danh sách thư mục rà soát.
+    PickScanFolder,
+    /// Thêm thư mục rà soát (kết quả hộp thoại, hoặc thả thư mục vào cửa sổ).
+    AddScanFolders(Vec<PathBuf>),
+    /// Bỏ một thư mục khỏi danh sách rà soát.
+    RemoveScanFolder(FolderId),
+    /// Bỏ tất cả thư mục khỏi danh sách rà soát.
+    ClearScanFolders,
+    /// Bấm "Quét và so sánh".
+    StartScan,
+    /// Nhịp của bộ đếm thời gian: đối chiếu tiếp một đợt file. Bản thật thay bằng báo cáo từ tác vụ nền.
+    ScanTick,
+    /// Bấm "Hủy" khi đang quét.
+    CancelScan,
 }

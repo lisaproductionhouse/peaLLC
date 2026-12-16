@@ -3,8 +3,10 @@
 //! Module này là Rust thuần: không import GPUI, không đọc đĩa. Giao diện chỉ *đọc*
 //! các struct ở đây; mọi thay đổi đi qua `Controller` (xem `controller.rs`).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+
+use crate::paths;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -532,6 +534,189 @@ impl ConvertRun {
 }
 
 // ---------------------------------------------------------------------------
+// Dọn dẹp clip: thư mục rà soát, quét, kết quả quét
+// ---------------------------------------------------------------------------
+
+/// Mã định danh của một thư mục rà soát.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FolderId(pub u64);
+
+/// Một thư mục người dùng chọn để rà soát clip thừa.
+#[derive(Clone, Debug)]
+pub struct ScanFolder {
+    pub id: FolderId,
+    pub path: PathBuf,
+    /// Số file media quét được ở lần quét gần nhất; `None` nếu chưa quét.
+    pub last_files: Option<usize>,
+}
+
+/// Ba góc nhìn của trang Dọn dẹp clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupView {
+    Folders,
+    Review,
+    Result,
+}
+
+impl CleanupView {
+    pub const ALL: [CleanupView; 3] = [CleanupView::Folders, CleanupView::Review, CleanupView::Result];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CleanupView::Folders => "Thư mục",
+            CleanupView::Review => "Clip thừa",
+            CleanupView::Result => "Kết quả",
+        }
+    }
+
+    pub fn element_id(self) -> &'static str {
+        match self {
+            CleanupView::Folders => "cleanup-view-folders",
+            CleanupView::Review => "cleanup-view-review",
+            CleanupView::Result => "cleanup-view-result",
+        }
+    }
+}
+
+/// File đi kèm một clip (metadata `.xml`, ảnh nhỏ `.thm`, phụ đề `.srt`...).
+#[derive(Clone, Debug)]
+pub struct Sidecar {
+    pub name: String,
+    pub size_mb: f64,
+}
+
+/// Một file media tìm thấy khi quét một thư mục. Backend cung cấp (hiện là MOCK).
+#[derive(Clone, Debug)]
+pub struct MediaFile {
+    pub path: PathBuf,
+    pub size_mb: f64,
+    pub sidecars: Vec<Sidecar>,
+}
+
+/// Một clip được xác định là chưa từng dùng trên bất kỳ timeline nào đã nạp.
+#[derive(Clone, Debug)]
+pub struct UnusedClip {
+    /// Thư mục rà soát "sở hữu" clip này (nơi sẽ có thư mục `_ChuaSuDung`).
+    pub folder: FolderId,
+    pub path: PathBuf,
+    pub name: String,
+    pub size_mb: f64,
+    pub sidecars: Vec<Sidecar>,
+}
+
+impl UnusedClip {
+    pub fn from_file(folder: FolderId, file: MediaFile) -> Self {
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.path.to_string_lossy().into_owned());
+
+        Self {
+            folder,
+            path: file.path,
+            name,
+            size_mb: file.size_mb,
+            sidecars: file.sidecars,
+        }
+    }
+
+    /// Dung lượng sẽ giải phóng: clip cùng các file đi kèm.
+    pub fn total_mb(&self) -> f64 {
+        self.size_mb + self.sidecars.iter().map(|sidecar| sidecar.size_mb).sum::<f64>()
+    }
+}
+
+/// Tập clip đã dùng trên các timeline, để đối chiếu với file quét được.
+///
+/// Một file được coi là ĐÃ DÙNG nếu trùng đường dẫn hoặc trùng tên file (không phân biệt hoa
+/// thường). Khớp theo tên là cách làm thận trọng: đường dẫn trong XML thường khác ổ đĩa hay
+/// kiểu gạch so với nơi file thực sự nằm, và thà bỏ sót một clip thừa còn hơn đánh dấu nhầm
+/// một clip đang dùng.
+#[derive(Clone, Debug, Default)]
+pub struct UsedSet {
+    paths: HashSet<String>,
+    names: HashSet<String>,
+}
+
+impl UsedSet {
+    pub fn insert(&mut self, path: &Path) {
+        self.paths.insert(paths::normalize(path));
+        self.names.insert(paths::file_name_lower(path));
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.paths.contains(&paths::normalize(path))
+            || self.names.contains(&paths::file_name_lower(path))
+    }
+}
+
+/// Tiến trình của một lần quét đang chạy.
+#[derive(Clone, Debug)]
+pub struct ScanProgress {
+    /// File chờ đối chiếu, kèm thư mục rà soát sở hữu file đó.
+    pub queue: VecDeque<(FolderId, MediaFile)>,
+    pub total: usize,
+    pub done: usize,
+    pub used_count: usize,
+    pub unused: Vec<UnusedClip>,
+    /// Số file tìm thấy ở mỗi thư mục (sau khi loại file trùng giữa các thư mục lồng nhau).
+    pub folder_files: Vec<(FolderId, usize)>,
+    pub used_set: UsedSet,
+}
+
+impl ScanProgress {
+    pub fn into_report(self, cancelled: bool) -> ScanReport {
+        let unused_mb: f64 = self.unused.iter().map(UnusedClip::total_mb).sum();
+        ScanReport {
+            scanned: self.done,
+            used: self.used_count,
+            unused: self.unused,
+            unused_mb,
+            folders: self.folder_files.len(),
+            cancelled,
+        }
+    }
+}
+
+/// Kết quả một lần quét đã kết thúc (hoặc bị hủy giữa chừng).
+#[derive(Clone, Debug)]
+pub struct ScanReport {
+    pub scanned: usize,
+    pub used: usize,
+    pub unused: Vec<UnusedClip>,
+    /// Tổng dung lượng giải phóng được nếu dọn hết (clip cùng file đi kèm).
+    pub unused_mb: f64,
+    pub folders: usize,
+    pub cancelled: bool,
+}
+
+impl ScanReport {
+    /// Tỷ lệ clip chưa dùng trên tổng số file đã quét (0..=1).
+    pub fn unused_ratio(&self) -> f64 {
+        if self.scanned == 0 {
+            0.0
+        } else {
+            self.unused.len() as f64 / self.scanned as f64
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum ScanRun {
+    #[default]
+    Idle,
+    Running(ScanProgress),
+    Finished(ScanReport),
+}
+
+impl ScanRun {
+    pub fn is_running(&self) -> bool {
+        matches!(self, ScanRun::Running(_))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Trạng thái toàn ứng dụng
 // ---------------------------------------------------------------------------
 
@@ -543,10 +728,14 @@ pub struct AppState {
     pub convert_view: ConvertView,
     pub preview_filter: PreviewFilter,
     pub run: ConvertRun,
+    pub cleanup_view: CleanupView,
+    pub folders: Vec<ScanFolder>,
+    pub scan: ScanRun,
     pub status: StatusMessage,
     /// `true` khi đang chạy backend giả lập (hiện nhãn "Giả lập").
     pub mock_mode: bool,
     next_id: u64,
+    next_folder: u64,
 }
 
 impl AppState {
@@ -558,15 +747,31 @@ impl AppState {
             convert_view: ConvertView::Config,
             preview_filter: PreviewFilter::All,
             run: ConvertRun::Idle,
+            cleanup_view: CleanupView::Folders,
+            folders: Vec::new(),
+            scan: ScanRun::Idle,
             status: StatusMessage::new(Tone::Info, "Sẵn sàng. Hãy nạp file timeline để bắt đầu."),
             mock_mode,
             next_id: 0,
+            next_folder: 0,
         }
     }
 
     pub fn next_timeline_id(&mut self) -> TimelineId {
         self.next_id += 1;
         TimelineId(self.next_id)
+    }
+
+    pub fn next_folder_id(&mut self) -> FolderId {
+        self.next_folder += 1;
+        FolderId(self.next_folder)
+    }
+
+    pub fn has_folder(&self, path: &Path) -> bool {
+        let wanted = paths::normalize(path);
+        self.folders
+            .iter()
+            .any(|folder| paths::normalize(&folder.path) == wanted)
     }
 
     pub fn has_path(&self, path: &Path) -> bool {
@@ -579,16 +784,21 @@ impl AppState {
             ..SourceSummary::default()
         };
 
+        // `clips` đếm file media DUY NHẤT: cùng một file dùng ở nhiều timeline chỉ tính một lần.
+        let mut unique: HashSet<String> = HashSet::new();
         for entry in &self.timelines {
             match &entry.status {
-                TimelineStatus::Valid { clip_count } => {
+                TimelineStatus::Valid { .. } => {
                     summary.valid += 1;
-                    summary.clips += clip_count;
+                    for clip in &entry.clips {
+                        unique.insert(paths::normalize(&clip.source));
+                    }
                 }
                 TimelineStatus::Warning { .. } => summary.warnings += 1,
                 TimelineStatus::Reading => {}
             }
         }
+        summary.clips = unique.len() as u32;
 
         summary
     }

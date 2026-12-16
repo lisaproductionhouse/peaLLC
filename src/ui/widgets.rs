@@ -4,6 +4,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::Palette;
@@ -85,4 +86,109 @@ pub fn info_tip(id: impl Into<ElementId>, text: &'static str) -> Button {
         .xsmall()
         .icon(icon(Glyph::Info))
         .tooltip(text)
+}
+
+/// Một tab trong thanh chuyển góc nhìn của trang; `count` (nếu có) hiện thành số nhỏ sau nhãn.
+pub fn tab(
+    id: &'static str,
+    label: &'static str,
+    count: Option<usize>,
+    active: bool,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = p.hover;
+    let count_color = p.text_muted;
+
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(12.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if active { p.text } else { p.text_muted })
+        .when(active, |this| this.bg(p.raised))
+        .when(!active, move |this| {
+            this.hover(move |style| style.bg(hover_bg))
+        })
+        .on_click(on_click)
+        .child(label)
+        .when_some(count, move |this, value| {
+            this.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(count_color)
+                    .child(value.to_string()),
+            )
+        })
+}
+
+/// Khung chứa các `tab`: nền lõm, viền mảnh, bo góc.
+pub fn tab_bar(tabs: Vec<AnyElement>, p: &Palette) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(px(2.))
+        .px(px(3.))
+        .py(px(3.))
+        .rounded(px(8.))
+        .bg(p.inset)
+        .border_1()
+        .border_color(p.border)
+        .children(tabs)
+}
+
+const PROGRESS_WIDTH: f32 = 220.0;
+
+/// Thanh tiến trình ngang kèm dòng chữ mô tả ở bên phải; `fraction` trong khoảng 0..=1.
+pub fn progress_line(fraction: f32, text: String, p: &Palette) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_none()
+                .w(px(PROGRESS_WIDTH))
+                .h(px(6.))
+                .rounded_full()
+                .bg(p.border)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(px(PROGRESS_WIDTH * fraction.clamp(0.0, 1.0)))
+                        .rounded_full()
+                        .bg(p.accent),
+                ),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(p.text_muted)
+                .child(text),
+        )
+}
+
+/// Một số liệu: chấm màu, con số đậm và nhãn.
+pub fn count_chip(color: Hsla, value: usize, label: &'static str, p: &Palette) -> Div {
+    h_flex()
+        .gap(px(7.))
+        .child(dot(color))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value.to_string()),
+        )
+        .child(div().text_color(p.text_muted).child(label))
 }

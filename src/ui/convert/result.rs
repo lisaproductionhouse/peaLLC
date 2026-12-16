@@ -9,8 +9,7 @@
 //! BACKEND: không có gì ở đây phải đổi khi nối backend thật; mọi thứ đọc từ `state.run`.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::component::Disableable as _;
+use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -23,7 +22,6 @@ use crate::ui::icons::{icon, Glyph};
 use crate::ui::{send, widgets};
 
 const ACTION_BAR_HEIGHT: f32 = 52.0;
-const PROGRESS_WIDTH: f32 = 220.0;
 const LOG_MAX_HEIGHT: f32 = 230.0;
 const MAX_LOG_ROWS: usize = 300;
 
@@ -109,9 +107,9 @@ fn run_view(
         .gap(px(20.))
         .px(px(14.))
         .py(px(12.))
-        .child(count(p.accent, created, "đã tạo", p))
-        .child(count(p.text_faint, skipped, "bỏ qua do bộ lọc", p))
-        .child(count(
+        .child(widgets::count_chip(p.accent, created, "đã tạo", p))
+        .child(widgets::count_chip(p.text_faint, skipped, "bỏ qua do bộ lọc", p))
+        .child(widgets::count_chip(
             if warnings > 0 { p.warning } else { p.text_faint },
             warnings,
             "cảnh báo",
@@ -156,19 +154,6 @@ fn run_view(
             )
             .child(log_body),
         )
-}
-
-/// Một số liệu: chấm màu, con số đậm và nhãn.
-fn count(color: Hsla, value: usize, label: &'static str, p: &Palette) -> impl IntoElement {
-    h_flex()
-        .gap(px(7.))
-        .child(widgets::dot(color))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(value.to_string()),
-        )
-        .child(div().text_color(p.text_muted).child(label))
 }
 
 fn log_row(line: &LogLine, p: &Palette) -> impl IntoElement {
@@ -266,37 +251,11 @@ fn progress_block(progress: &RunProgress, p: &Palette) -> impl IntoElement {
         progress.done as f32 / progress.total as f32
     };
 
-    h_flex()
-        .flex_1()
-        .min_w_0()
-        .gap(px(12.))
-        .child(
-            div()
-                .flex_none()
-                .w(px(PROGRESS_WIDTH))
-                .h(px(6.))
-                .rounded_full()
-                .bg(p.border)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(px(PROGRESS_WIDTH * fraction))
-                        .rounded_full()
-                        .bg(p.accent),
-                ),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .text_color(p.text_muted)
-                .child(format!(
-                    "Đang tạo {}/{} file .llc…",
-                    progress.done, progress.total
-                )),
-        )
+    widgets::progress_line(
+        fraction,
+        format!("Đang tạo {}/{} file .llc…", progress.done, progress.total),
+        p,
+    )
 }
 
 /// Dòng tóm tắt kế hoạch, hoặc lý do chưa thể chạy.

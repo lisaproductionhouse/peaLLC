@@ -18,6 +18,8 @@ pub enum Glyph {
     Clock,
     Funnel,
     Info,
+    Search,
+    Plus,
 }
 
 macro_rules! lucide {
@@ -97,6 +99,14 @@ impl Glyph {
                 r#"<circle cx="12" cy="12" r="10"/>"#,
                 r#"<path d="M12 16v-4"/>"#,
                 r#"<path d="M12 8h.01"/>"#,
+            ),
+            Glyph::Search => lucide!(
+                r#"<circle cx="11" cy="11" r="8"/>"#,
+                r#"<path d="m21 21-4.3-4.3"/>"#,
+            ),
+            Glyph::Plus => lucide!(
+                r#"<path d="M5 12h14"/>"#,
+                r#"<path d="M12 5v14"/>"#,
             ),
         }
     }

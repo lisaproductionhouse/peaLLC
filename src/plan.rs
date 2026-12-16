@@ -5,8 +5,10 @@
 //! nên có thể giữ nguyên khi nối backend thật. Giao diện gọi `build` ở mỗi lần vẽ nên phần
 //! "Xem trước" phản hồi ngay khi người dùng đổi cấu hình.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::paths;
 use crate::state::{
     AppState, ClipFacts, ConvertSettings, ExportJob, FilterKind, LogLine, Tone,
 };
@@ -72,8 +74,8 @@ pub struct ClipPlan {
     pub target: Target,
 }
 
-pub struct PlanItem<'a> {
-    pub clip: &'a ClipFacts,
+pub struct PlanItem {
+    pub clip: ClipFacts,
     pub plan: ClipPlan,
 }
 
@@ -84,20 +86,47 @@ pub struct PlanSummary {
     pub skipped: usize,
 }
 
-pub struct PlanSet<'a> {
-    pub items: Vec<PlanItem<'a>>,
+pub struct PlanSet {
+    pub items: Vec<PlanItem>,
     pub summary: PlanSummary,
 }
 
-/// Lên kế hoạch cho mọi clip của mọi timeline hợp lệ đã nạp.
-pub fn build(state: &AppState) -> PlanSet<'_> {
-    let items: Vec<PlanItem<'_>> = state
+/// Gộp dữ liệu từ mọi timeline: cùng một file media xuất hiện ở nhiều timeline chỉ còn một clip,
+/// với các đoạn được dùng của tất cả timeline hợp lại ("gộp dữ liệu thông minh").
+pub fn merged_clips(state: &AppState) -> Vec<ClipFacts> {
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut merged: Vec<ClipFacts> = Vec::new();
+
+    for clip in state
         .timelines
         .iter()
         .flat_map(|timeline| timeline.clips.iter())
-        .map(|clip| PlanItem {
-            clip,
-            plan: plan_clip(clip, &state.convert),
+    {
+        let key = paths::normalize(&clip.source);
+        match index.get(&key) {
+            Some(&position) => merged[position]
+                .segments
+                .extend(clip.segments.iter().copied()),
+            None => {
+                index.insert(key, merged.len());
+                merged.push(clip.clone());
+            }
+        }
+    }
+
+    for clip in &mut merged {
+        clip.segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    merged
+}
+
+/// Lên kế hoạch cho mọi clip (đã gộp) của mọi timeline hợp lệ đã nạp.
+pub fn build(state: &AppState) -> PlanSet {
+    let items: Vec<PlanItem> = merged_clips(state)
+        .into_iter()
+        .map(|clip| {
+            let plan = plan_clip(&clip, &state.convert);
+            PlanItem { clip, plan }
         })
         .collect();
 

@@ -16,8 +16,7 @@ mod result;
 
 pub use config::ConvertInputs;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
 use crate::app::AppRoot;
@@ -25,7 +24,7 @@ use crate::events::UiEvent;
 use crate::plan;
 use crate::state::{AppState, ConvertView, Page};
 use crate::theme::Palette;
-use crate::ui::{send, workspace};
+use crate::ui::{send, widgets, workspace};
 
 pub fn render(
     state: &AppState,
@@ -74,29 +73,7 @@ fn tabs_row(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> impl In
         .map(|&view| view_tab(view, state.convert_view == view, p, cx).into_any_element())
         .collect();
 
-    h_flex()
-        .w_full()
-        .gap(px(12.))
-        .child(
-            h_flex()
-                .flex_none()
-                .gap(px(2.))
-                .px(px(3.))
-                .py(px(3.))
-                .rounded(px(8.))
-                .bg(p.inset)
-                .border_1()
-                .border_color(p.border)
-                .children(tabs),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .justify_end()
-                .child(workspace::source_chip(state, p)),
-        )
+    workspace::tabs_row(tabs, state, p)
 }
 
 fn view_tab(
@@ -105,27 +82,12 @@ fn view_tab(
     p: &Palette,
     cx: &mut Context<AppRoot>,
 ) -> impl IntoElement {
-    let hover_bg = p.hover;
-
-    div()
-        .id(view.element_id())
-        .flex()
-        .items_center()
-        .h(px(24.))
-        .px(px(12.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if active { p.text } else { p.text_muted })
-        .when(active, |this| this.bg(p.raised))
-        .when(!active, move |this| {
-            this.hover(move |style| style.bg(hover_bg))
-        })
-        .on_click(send::<ClickEvent>(cx, UiEvent::SetConvertView(view)))
-        .child(view.label())
+    widgets::tab(
+        view.element_id(),
+        view.label(),
+        None,
+        active,
+        p,
+        send::<ClickEvent>(cx, UiEvent::SetConvertView(view)),
+    )
 }

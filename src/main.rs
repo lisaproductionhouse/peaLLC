@@ -17,8 +17,10 @@
 
 mod app;
 mod backend;
+mod cleanup;
 mod controller;
 mod events;
+mod paths;
 mod plan;
 mod state;
 mod theme;

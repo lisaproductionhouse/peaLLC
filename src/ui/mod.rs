@@ -7,6 +7,7 @@
 //!   một công tắc) để phát sự kiện.
 //! - Mảnh nhỏ dùng lại nằm ở `widgets`; icon ở `icons`.
 
+pub mod cleanup;
 pub mod convert;
 pub mod icons;
 pub mod page_bar;
