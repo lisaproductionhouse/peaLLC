@@ -226,8 +226,8 @@ fn filters_card(
         h_flex()
             .w_full()
             .flex_wrap()
-            .gap(px(10.))
-            .px(px(14.))
+            .gap(px(8.))
+            .px(px(10.))
             .py(px(10.))
             .children(tiles),
     )
@@ -272,8 +272,8 @@ fn filter_tile(
         .flex_1()
         .min_w(px(TILE_MIN_WIDTH))
         .h(px(40.))
-        .px(px(8.))
-        .gap(px(6.))
+        .px(px(6.))
+        .gap(px(4.))
         .rounded(px(8.))
         .border_1()
         .border_color(border)
@@ -289,7 +289,7 @@ fn filter_tile(
             div()
                 .flex_none()
                 .w(px(NAME_WIDTH))
-                .text_size(px(12.5))
+                .text_size(px(12.))
                 .text_color(name_color)
                 .child(kind.short_name()),
         )
@@ -297,11 +297,12 @@ fn filter_tile(
         .child(widgets::info_tip(("filter-info", index), kind.tooltip()))
 }
 
-// Kích thước các cột trong ô bộ lọc (điểm ảnh logic). Tổng bề rộng một ô khoảng 280.
-const NAME_WIDTH: f32 = 80.0;
-const FIELD_WIDTH: f32 = 80.0;
-const CONTROL_WIDTH: f32 = 114.0;
-const TILE_MIN_WIDTH: f32 = 282.0;
+// Kích thước các cột trong ô bộ lọc (điểm ảnh logic). Tổng bề rộng một ô khoảng 284.
+// `FIELD_WIDTH` đủ cho 5 chữ số (hai nút +/- chiếm khoảng 56, chữ cần khoảng 8 mỗi chữ số).
+const NAME_WIDTH: f32 = 76.0;
+const FIELD_WIDTH: f32 = 104.0;
+const CONTROL_WIDTH: f32 = 130.0;
+const TILE_MIN_WIDTH: f32 = 286.0;
 
 /// Khối 3: nơi lưu file `.llc`.
 /// - Mặc định bật: lưu cạnh file media gốc của từng clip.

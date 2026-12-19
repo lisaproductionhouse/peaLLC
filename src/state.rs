@@ -200,7 +200,8 @@ pub const EXTEND_SPEC: NumberSpec = NumberSpec {
 
 const MIN_SIZE_SPEC: NumberSpec = NumberSpec {
     min: 1.0,
-    max: 1_048_576.0,
+    // Tối đa 5 chữ số (khoảng 98 GB) để ô nhập hiển thị đủ.
+    max: 99_999.0,
     step: 50.0,
     default: 500.0,
     decimals: 0,
@@ -272,8 +273,7 @@ impl FilterKind {
         match self {
             FilterKind::MinSize => "MB",
             FilterKind::MaxUsedRatio => "%",
-            FilterKind::MaxSegments => "đoạn",
-            FilterKind::SourceExists => "",
+            FilterKind::MaxSegments | FilterKind::SourceExists => "",
         }
     }
 
@@ -717,6 +717,237 @@ impl ScanRun {
 }
 
 // ---------------------------------------------------------------------------
+// Dọn dẹp clip: chọn lọc clip thừa và di chuyển vào `_ChuaSuDung`
+// ---------------------------------------------------------------------------
+
+/// Nhóm clip hiển thị ở góc nhìn Clip thừa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReviewFilter {
+    #[default]
+    All,
+    /// Clip đang được chọn để chuyển đi.
+    Selected,
+    /// Clip đã bỏ chọn, tức là giữ lại.
+    Kept,
+}
+
+impl ReviewFilter {
+    pub const ALL: [ReviewFilter; 3] = [ReviewFilter::All, ReviewFilter::Selected, ReviewFilter::Kept];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReviewFilter::All => "Tất cả",
+            ReviewFilter::Selected => "Sẽ chuyển",
+            ReviewFilter::Kept => "Giữ lại",
+        }
+    }
+
+    pub fn element_id(self) -> &'static str {
+        match self {
+            ReviewFilter::All => "review-filter-all",
+            ReviewFilter::Selected => "review-filter-selected",
+            ReviewFilter::Kept => "review-filter-kept",
+        }
+    }
+}
+
+/// Trạng thái chọn lọc trong danh sách clip thừa.
+#[derive(Clone, Debug, Default)]
+pub struct ReviewState {
+    /// Theo thứ tự `ScanReport.unused`: clip nào được chọn để di chuyển (mặc định chọn hết).
+    /// File đi kèm (sidecar) luôn đi theo clip chính nên không có trạng thái chọn riêng.
+    pub selected: Vec<bool>,
+    /// Chữ tìm kiếm (tên file hoặc đường dẫn, không phân biệt hoa thường).
+    pub query: String,
+    pub filter: ReviewFilter,
+    /// Chỉ số (trong `ScanReport.unused`) của các clip đang hiển thị sau khi tìm kiếm và lọc.
+    pub visible: Vec<usize>,
+    /// Đang chờ người dùng xác nhận bước di chuyển cuối cùng.
+    pub confirming: bool,
+}
+
+impl ReviewState {
+    /// Chọn mọi clip của một kết quả quét mới (giữ nguyên chữ tìm kiếm và nhóm lọc).
+    pub fn reset(&mut self, report: &ScanReport) {
+        self.selected = vec![true; report.unused.len()];
+        self.confirming = false;
+        self.refresh(report);
+    }
+
+    /// Xóa sạch khi kết quả quét không còn hiệu lực.
+    pub fn clear(&mut self) {
+        self.selected.clear();
+        self.visible.clear();
+        self.confirming = false;
+    }
+
+    pub fn is_selected(&self, index: usize) -> bool {
+        self.selected.get(index).copied().unwrap_or(false)
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected.iter().filter(|selected| **selected).count()
+    }
+
+    /// Tổng dung lượng giải phóng được nếu chuyển đi mọi clip đang chọn (kèm file đi kèm).
+    pub fn selected_mb(&self, report: &ScanReport) -> f64 {
+        report
+            .unused
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.is_selected(*index))
+            .map(|(_, clip)| clip.total_mb())
+            .sum()
+    }
+
+    /// Tính lại danh sách clip hiển thị theo chữ tìm kiếm và nhóm lọc.
+    pub fn refresh(&mut self, report: &ScanReport) {
+        let query = self.query.trim().to_lowercase();
+        let filter = self.filter;
+
+        let visible: Vec<usize> = report
+            .unused
+            .iter()
+            .enumerate()
+            .filter(|(index, clip)| {
+                let selected = self.is_selected(*index);
+                let in_group = match filter {
+                    ReviewFilter::All => true,
+                    ReviewFilter::Selected => selected,
+                    ReviewFilter::Kept => !selected,
+                };
+                in_group
+                    && (query.is_empty()
+                        || clip.name.to_lowercase().contains(&query)
+                        || clip.path.to_string_lossy().to_lowercase().contains(&query))
+            })
+            .map(|(index, _)| index)
+            .collect();
+
+        self.visible = visible;
+    }
+}
+
+/// Một file cần chuyển: từ đâu đến đâu.
+#[derive(Clone, Debug)]
+pub struct MoveItem {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// Việc di chuyển một clip cùng các file đi kèm của nó.
+#[derive(Clone, Debug)]
+pub struct MoveJob {
+    /// Chỉ số của clip trong `ScanReport.unused`.
+    pub index: usize,
+    pub name: String,
+    /// Clip chính đứng đầu, theo sau là các file đi kèm (cùng đi vào một thư mục đích).
+    pub items: Vec<MoveItem>,
+    pub size_mb: f64,
+    /// Thư mục `_ChuaSuDung` đích, nằm trong thư mục rà soát sở hữu clip.
+    pub holding: PathBuf,
+}
+
+/// Một thư mục `_ChuaSuDung` đã nhận file, kèm số clip đã chuyển vào đó.
+#[derive(Clone, Debug)]
+pub struct HoldingDir {
+    pub path: PathBuf,
+    pub moved: usize,
+}
+
+/// Tiến trình của một lần di chuyển đang chạy.
+#[derive(Clone, Debug)]
+pub struct MoveProgress {
+    pub queue: VecDeque<MoveJob>,
+    pub total: usize,
+    pub done: usize,
+    /// Số clip đã chuyển thành công.
+    pub moved: usize,
+    /// Số file đã chuyển thành công (clip cộng file đi kèm).
+    pub moved_files: usize,
+    pub failed: usize,
+    pub moved_mb: f64,
+    /// Chỉ số (trong `ScanReport.unused`) của các clip đã chuyển xong.
+    pub moved_indices: Vec<usize>,
+    pub holding: Vec<HoldingDir>,
+    pub log: Vec<LogLine>,
+}
+
+impl MoveProgress {
+    pub fn new(jobs: VecDeque<MoveJob>) -> Self {
+        Self {
+            total: jobs.len(),
+            queue: jobs,
+            done: 0,
+            moved: 0,
+            moved_files: 0,
+            failed: 0,
+            moved_mb: 0.0,
+            moved_indices: Vec::new(),
+            holding: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Ghi nhận một clip đã chuyển xong.
+    pub fn note_moved(&mut self, job: &MoveJob) {
+        self.moved += 1;
+        self.moved_files += job.items.len();
+        self.moved_mb += job.size_mb;
+        self.moved_indices.push(job.index);
+
+        if let Some(position) = self.holding.iter().position(|dir| dir.path == job.holding) {
+            self.holding[position].moved += 1;
+        } else {
+            self.holding.push(HoldingDir {
+                path: job.holding.clone(),
+                moved: 1,
+            });
+        }
+    }
+
+    pub fn into_report(self, cancelled: bool) -> MoveReport {
+        MoveReport {
+            total: self.total,
+            moved: self.moved,
+            moved_files: self.moved_files,
+            failed: self.failed,
+            moved_mb: self.moved_mb,
+            holding: self.holding,
+            log: self.log,
+            cancelled,
+        }
+    }
+}
+
+/// Kết quả một lần di chuyển đã kết thúc (hoặc bị hủy giữa chừng).
+#[derive(Clone, Debug)]
+pub struct MoveReport {
+    pub total: usize,
+    pub moved: usize,
+    pub moved_files: usize,
+    pub failed: usize,
+    pub moved_mb: f64,
+    pub holding: Vec<HoldingDir>,
+    pub log: Vec<LogLine>,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum MoveRun {
+    #[default]
+    Idle,
+    Running(MoveProgress),
+    Finished(MoveReport),
+}
+
+impl MoveRun {
+    pub fn is_running(&self) -> bool {
+        matches!(self, MoveRun::Running(_))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Trạng thái toàn ứng dụng
 // ---------------------------------------------------------------------------
 
@@ -731,6 +962,8 @@ pub struct AppState {
     pub cleanup_view: CleanupView,
     pub folders: Vec<ScanFolder>,
     pub scan: ScanRun,
+    pub review: ReviewState,
+    pub move_run: MoveRun,
     pub status: StatusMessage,
     /// `true` khi đang chạy backend giả lập (hiện nhãn "Giả lập").
     pub mock_mode: bool,
@@ -750,6 +983,8 @@ impl AppState {
             cleanup_view: CleanupView::Folders,
             folders: Vec::new(),
             scan: ScanRun::Idle,
+            review: ReviewState::default(),
+            move_run: MoveRun::Idle,
             status: StatusMessage::new(Tone::Info, "Sẵn sàng. Hãy nạp file timeline để bắt đầu."),
             mock_mode,
             next_id: 0,

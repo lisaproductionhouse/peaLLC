@@ -2,6 +2,7 @@
 //!
 //! Rust thuần (không dính GPUI) nên sau này có thể viết test trực tiếp cho module này.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,8 +12,8 @@ use crate::events::UiEvent;
 use crate::plan::{self, format_size};
 use crate::state::{
     AppState, CleanupView, ConvertRun, ConvertSettings, ConvertView, ExtendEdge, FilterKind,
-    FolderId, LogLine, Page, RunProgress, ScanFolder, ScanProgress, ScanRun, StatusMessage,
-    TimelineEntry, TimelineId, TimelineStatus, Tone, EXTEND_SPEC,
+    FolderId, LogLine, MoveProgress, MoveRun, Page, RunProgress, ScanFolder, ScanProgress, ScanRun,
+    StatusMessage, TimelineEntry, TimelineId, TimelineStatus, Tone, UnusedClip, EXTEND_SPEC,
 };
 
 pub struct Controller {
@@ -86,13 +87,60 @@ impl Controller {
                 );
             }
 
-            UiEvent::SetCleanupView(view) => state.cleanup_view = view,
+            UiEvent::SetCleanupView(view) => {
+                state.cleanup_view = view;
+                state.review.confirming = false;
+            }
             UiEvent::AddScanFolders(paths) => add_scan_folders(state, paths),
             UiEvent::RemoveScanFolder(id) => remove_scan_folder(state, id),
             UiEvent::ClearScanFolders => clear_scan_folders(state),
             UiEvent::StartScan => self.start_scan(state),
             UiEvent::ScanTick => tick_scan(state),
             UiEvent::CancelScan => cancel_scan(state),
+
+            UiEvent::SetReviewQuery(query) => {
+                state.review.query = query;
+                refresh_review(state);
+            }
+            UiEvent::SetReviewFilter(filter) => {
+                state.review.filter = filter;
+                refresh_review(state);
+            }
+            UiEvent::ToggleUnused(index, selected) => toggle_unused(state, index, selected),
+            UiEvent::SelectVisible(selected) => select_visible(state, selected),
+            UiEvent::RequestMove => request_move(state),
+            UiEvent::CancelConfirmMove => state.review.confirming = false,
+            UiEvent::ConfirmMove => confirm_move(state),
+            UiEvent::MoveTick => self.tick_move(state),
+            UiEvent::CancelMove => cancel_move(state),
+            UiEvent::OpenHoldingDir(dir) => {
+                // OS-HOOK: hiện đang MOCK, giống `OpenOutputDir`.
+                state.status = StatusMessage::new(
+                    Tone::Info,
+                    format!("Mở thư mục {} (giả lập)", dir.display()),
+                );
+            }
+        }
+    }
+
+    /// Chuyển tiếp một đợt clip vào thư mục `_ChuaSuDung`. Bản giả lập gọi hàm này theo nhịp thời
+    /// gian; bản thật nên chạy việc nặng ở tác vụ nền rồi báo về từng clip xong.
+    fn tick_move(&self, state: &mut AppState) {
+        if !state.move_run.is_running() {
+            return;
+        }
+        let MoveRun::Running(mut progress) = std::mem::take(&mut state.move_run) else {
+            return;
+        };
+
+        if cleanup::advance_move(&mut progress, self.backend.as_ref()) {
+            finish_move(state, progress, false);
+        } else {
+            state.status = StatusMessage::new(
+                Tone::Info,
+                format!("Đang chuyển {}/{} clip…", progress.done, progress.total),
+            );
+            state.move_run = MoveRun::Running(progress);
         }
     }
 
@@ -117,7 +165,7 @@ impl Controller {
 
     /// Bắt đầu quét: liệt kê file của các thư mục rồi xếp hàng đối chiếu.
     fn start_scan(&self, state: &mut AppState) {
-        if state.scan.is_running() {
+        if state.scan.is_running() || state.move_run.is_running() {
             return;
         }
 
@@ -296,11 +344,12 @@ fn finish_convert(state: &mut AppState, progress: RunProgress, cancelled: bool) 
 fn invalidate_scan(state: &mut AppState) {
     if matches!(state.scan, ScanRun::Finished(_)) {
         state.scan = ScanRun::Idle;
+        state.review.clear();
     }
 }
 
 fn add_scan_folders(state: &mut AppState, paths: Vec<PathBuf>) {
-    if state.scan.is_running() {
+    if state.scan.is_running() || state.move_run.is_running() {
         state.status = StatusMessage::new(
             Tone::Warning,
             "Đang quét: hãy đợi quét xong hoặc hủy trước khi đổi danh sách thư mục",
@@ -344,7 +393,7 @@ fn add_scan_folders(state: &mut AppState, paths: Vec<PathBuf>) {
 }
 
 fn remove_scan_folder(state: &mut AppState, id: FolderId) {
-    if state.scan.is_running() {
+    if state.scan.is_running() || state.move_run.is_running() {
         return;
     }
     if let Some(index) = state.folders.iter().position(|folder| folder.id == id) {
@@ -358,7 +407,7 @@ fn remove_scan_folder(state: &mut AppState, id: FolderId) {
 }
 
 fn clear_scan_folders(state: &mut AppState) {
-    if state.scan.is_running() || state.folders.is_empty() {
+    if state.scan.is_running() || state.move_run.is_running() || state.folders.is_empty() {
         return;
     }
     let count = state.folders.len();
@@ -438,6 +487,143 @@ fn finish_scan(state: &mut AppState, progress: ScanProgress, cancelled: bool) {
 
     state.status = StatusMessage::new(tone, text);
     state.scan = ScanRun::Finished(report);
+    if let ScanRun::Finished(report) = &state.scan {
+        state.review.reset(report);
+    }
+}
+
+/// Tính lại danh sách clip hiển thị sau khi chữ tìm kiếm, nhóm lọc hoặc việc chọn đổi.
+fn refresh_review(state: &mut AppState) {
+    if let ScanRun::Finished(report) = &state.scan {
+        state.review.refresh(report);
+    } else {
+        state.review.visible.clear();
+    }
+}
+
+fn toggle_unused(state: &mut AppState, index: usize, selected: bool) {
+    if state.move_run.is_running() {
+        return;
+    }
+    if let Some(slot) = state.review.selected.get_mut(index) {
+        *slot = selected;
+    }
+    state.review.confirming = false;
+    refresh_review(state);
+}
+
+/// Chọn hoặc bỏ chọn mọi clip đang hiển thị (sau khi tìm kiếm và lọc).
+fn select_visible(state: &mut AppState, selected: bool) {
+    if state.move_run.is_running() {
+        return;
+    }
+    let visible = state.review.visible.clone();
+    for index in visible {
+        if let Some(slot) = state.review.selected.get_mut(index) {
+            *slot = selected;
+        }
+    }
+    state.review.confirming = false;
+    refresh_review(state);
+}
+
+/// Bấm "Di chuyển file": chưa làm gì cả, chỉ chuyển sang bước xác nhận cuối cùng.
+fn request_move(state: &mut AppState) {
+    if let Some(reason) = cleanup::move_blocker(state) {
+        state.status = StatusMessage::new(Tone::Warning, reason);
+        return;
+    }
+    state.review.confirming = true;
+    // Hiện danh sách để người dùng nhìn lại những gì sắp được chuyển.
+    state.cleanup_view = CleanupView::Review;
+    state.status = StatusMessage::new(
+        Tone::Info,
+        "Hãy xác nhận: file không bị xóa, chỉ được chuyển vào thư mục _ChuaSuDung",
+    );
+}
+
+fn confirm_move(state: &mut AppState) {
+    if !state.review.confirming {
+        return;
+    }
+    state.review.confirming = false;
+
+    match cleanup::prepare_move(state) {
+        Err(reason) => state.status = StatusMessage::new(Tone::Warning, reason),
+        Ok(progress) => {
+            let total = progress.total;
+            state.move_run = MoveRun::Running(progress);
+            state.cleanup_view = CleanupView::Result;
+            state.status = StatusMessage::new(Tone::Info, format!("Đang chuyển 0/{total} clip…"));
+        }
+    }
+}
+
+fn cancel_move(state: &mut AppState) {
+    if !state.move_run.is_running() {
+        return;
+    }
+    if let MoveRun::Running(progress) = std::mem::take(&mut state.move_run) {
+        finish_move(state, progress, true);
+    }
+}
+
+fn finish_move(state: &mut AppState, progress: MoveProgress, cancelled: bool) {
+    let moved: HashSet<usize> = progress.moved_indices.iter().copied().collect();
+    let report = progress.into_report(cancelled);
+
+    // Bỏ các clip đã chuyển khỏi danh sách clip thừa. Clip bị lỗi hoặc đã bỏ chọn vẫn ở lại,
+    // giữ nguyên trạng thái chọn của chúng.
+    if let ScanRun::Finished(scan) = &mut state.scan {
+        let before = std::mem::take(&mut scan.unused);
+        let mut kept = Vec::with_capacity(before.len());
+        let mut kept_selected = Vec::with_capacity(before.len());
+        for (index, clip) in before.into_iter().enumerate() {
+            if moved.contains(&index) {
+                continue;
+            }
+            kept_selected.push(state.review.is_selected(index));
+            kept.push(clip);
+        }
+        scan.unused_mb = kept.iter().map(UnusedClip::total_mb).sum();
+        scan.unused = kept;
+        state.review.selected = kept_selected;
+    }
+    refresh_review(state);
+
+    let (tone, text) = if cancelled {
+        (
+            Tone::Info,
+            format!(
+                "Đã hủy: chuyển được {} clip ({})",
+                report.moved,
+                format_size(report.moved_mb)
+            ),
+        )
+    } else if report.failed > 0 {
+        (
+            Tone::Warning,
+            format!(
+                "Đã chuyển {} clip ({}), {} clip lỗi",
+                report.moved,
+                format_size(report.moved_mb),
+                report.failed
+            ),
+        )
+    } else {
+        (
+            Tone::Success,
+            format!(
+                "Đã chuyển {} clip ({}) vào {}",
+                report.moved,
+                format_size(report.moved_mb),
+                cleanup::HOLDING_DIR
+            ),
+        )
+    };
+
+    state.status = StatusMessage::new(tone, text);
+    state.move_run = MoveRun::Finished(report);
 }
 
 fn remove_timeline(state: &mut AppState, id: TimelineId) {

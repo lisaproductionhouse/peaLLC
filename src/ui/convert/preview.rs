@@ -115,35 +115,14 @@ fn filter_chip(
     p: &Palette,
     cx: &mut Context<AppRoot>,
 ) -> impl IntoElement {
-    let hover_bg = p.hover;
-    let (bg, fg, border) = if active {
-        (p.raised, p.text, p.border_strong)
-    } else {
-        (p.panel, p.text_muted, p.border)
-    };
-
-    h_flex()
-        .id(kind.element_id())
-        .h(px(26.))
-        .px(px(10.))
-        .gap(px(6.))
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .cursor_pointer()
-        .text_size(px(12.))
-        .text_color(fg)
-        .when(!active, move |this| {
-            this.hover(move |style| style.bg(hover_bg))
-        })
-        .on_click(send::<ClickEvent>(cx, UiEvent::SetPreviewFilter(kind)))
-        .child(kind.label())
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(count.to_string()),
-        )
+    widgets::chip(
+        kind.element_id(),
+        kind.label(),
+        count,
+        active,
+        p,
+        send::<ClickEvent>(cx, UiEvent::SetPreviewFilter(kind)),
+    )
 }
 
 fn header_row(p: &Palette) -> impl IntoElement {

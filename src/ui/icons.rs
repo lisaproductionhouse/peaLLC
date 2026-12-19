@@ -20,6 +20,7 @@ pub enum Glyph {
     Info,
     Search,
     Plus,
+    Check,
 }
 
 macro_rules! lucide {
@@ -108,6 +109,7 @@ impl Glyph {
                 r#"<path d="M5 12h14"/>"#,
                 r#"<path d="M12 5v14"/>"#,
             ),
+            Glyph::Check => lucide!(r#"<path d="M20 6 9 17l-5-5"/>"#,),
         }
     }
 }

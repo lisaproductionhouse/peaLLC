@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use crate::state::{ClipFacts, ExportJob, MediaFile};
+use crate::state::{ClipFacts, ExportJob, MediaFile, MoveJob};
 
 pub mod mock;
 
@@ -32,6 +32,14 @@ pub enum ExportOutcome {
     /// Đã tạo nhưng ghi đè lên một file `.llc` cũ (giao diện sẽ hiện cảnh báo).
     Overwrote,
     /// Không ghi được; lý do là một dòng tiếng Việt.
+    Failed(String),
+}
+
+/// Kết quả chuyển một clip cùng các file đi kèm vào thư mục chờ xóa.
+#[derive(Clone, Debug)]
+pub enum MoveOutcome {
+    Moved,
+    /// Không chuyển được; lý do là một dòng tiếng Việt.
     Failed(String),
 }
 
@@ -61,6 +69,15 @@ pub trait Backend: Send + Sync {
     /// Bản thật cần bỏ qua thư mục `_ChuaSuDung` (file đã dọn từ trước) và nên chạy nền vì
     /// duyệt ổ đĩa lớn có thể mất nhiều giây.
     fn list_media(&self, folder: &Path) -> Vec<MediaFile>;
+
+    /// BACKEND (Chặng 5): chuyển clip và các file đi kèm của nó (`job.items`) vào thư mục
+    /// `_ChuaSuDung`, tạo thư mục đích nếu chưa có.
+    ///
+    /// TUYỆT ĐỐI KHÔNG xóa file. Bản thật nên dùng đổi tên (rename); nếu khác ổ đĩa thì sao chép
+    /// rồi chỉ xóa bản gốc sau khi đã kiểm tra bản sao đủ dung lượng. Nếu file đích đã tồn tại
+    /// (lần dọn trước) thì đổi tên đích thay vì ghi đè. Một clip chỉ được coi là đã chuyển khi
+    /// TẤT CẢ các file của nó đã chuyển xong.
+    fn move_to_holding(&self, job: &MoveJob) -> MoveOutcome;
 
     /// `path` có phải một thư mục không? Dùng khi người dùng thả thứ gì đó vào cửa sổ.
     fn is_directory(&self, path: &Path) -> bool {

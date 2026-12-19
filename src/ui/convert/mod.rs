@@ -55,7 +55,7 @@ pub fn render(
                     v_flex()
                         .w_full()
                         .max_w(px(780.))
-                        .px(px(24.))
+                        .px(px(20.))
                         .py(px(12.))
                         .gap(px(10.))
                         .child(workspace::page_header(Page::Convert, p))

@@ -224,7 +224,7 @@ pub fn action_bar(
         .flex_none()
         .w_full()
         .h(px(ACTION_BAR_HEIGHT))
-        .px(px(24.))
+        .px(px(20.))
         .gap(px(16.))
         .bg(p.panel)
         .border_t_1()

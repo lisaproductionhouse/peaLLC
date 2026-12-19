@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Backend, ExportOutcome, TimelineInspection};
+use super::{Backend, ExportOutcome, MoveOutcome, TimelineInspection};
 use crate::paths;
-use crate::state::{ClipFacts, ExportJob, MediaFile, Sidecar};
+use crate::state::{ClipFacts, ExportJob, MediaFile, MoveJob, Sidecar};
 
 pub struct MockBackend;
 
@@ -64,6 +64,15 @@ impl Backend for MockBackend {
             0..=2 => ExportOutcome::Overwrote,
             3 => ExportOutcome::Failed("Không có quyền ghi vào thư mục".to_string()),
             _ => ExportOutcome::Created,
+        }
+    }
+
+    fn move_to_holding(&self, job: &MoveJob) -> MoveOutcome {
+        // Khoảng 2% thất bại để thấy cách giao diện báo lỗi từng clip.
+        if fnv1a(&job.name) % 53 == 5 {
+            MoveOutcome::Failed("File đang được ứng dụng khác sử dụng".to_string())
+        } else {
+            MoveOutcome::Moved
         }
     }
 

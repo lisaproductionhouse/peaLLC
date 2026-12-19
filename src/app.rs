@@ -9,7 +9,7 @@
 //! │ Timeline XML │                                             │
 //! │ (dùng chung) │                                             │
 //! ├──────────────┴─────────────────────────────────────────────┤
-//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.4.0│
+//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.5.0│
 //! └────────────────────────────────────────────────────────────┘
 //! ```
 
@@ -25,6 +25,7 @@ use crate::events::UiEvent;
 use crate::state::AppState;
 use crate::theme::Palette;
 use crate::ui;
+use crate::ui::cleanup::CleanupInputs;
 use crate::ui::convert::ConvertInputs;
 
 /// Nhịp của bộ đếm thời gian giả lập tiến trình chuyển đổi (mỗi nhịp xử lý một file).
@@ -36,12 +37,16 @@ pub struct AppRoot {
     /// Bộ đệm soạn thảo của các ô nhập số (chỉ thuộc về giao diện). Giá trị chuẩn nằm ở
     /// `state.convert`.
     convert_inputs: ConvertInputs,
+    /// Ô tìm kiếm trong danh sách clip thừa (cũng chỉ là bộ đệm soạn thảo của giao diện).
+    cleanup_inputs: CleanupInputs,
     /// Giữ các đăng ký lắng nghe ô nhập; thả đi là ngừng nhận sự kiện.
     _subscriptions: Vec<Subscription>,
     /// Vòng lặp nhịp thời gian của lần chuyển đổi đang chạy; thả đi (đặt `None`) là hủy vòng lặp.
     ticker: Option<Task<()>>,
     /// Như `ticker` nhưng cho lần quét thư mục của trang Dọn dẹp clip.
     scan_ticker: Option<Task<()>>,
+    /// Như `ticker` nhưng cho việc di chuyển file vào `_ChuaSuDung`.
+    move_ticker: Option<Task<()>>,
 }
 
 impl AppRoot {
@@ -53,16 +58,26 @@ impl AppRoot {
 
         let controller = Controller::new(service);
         let state = AppState::new(controller.is_mock());
-        let (convert_inputs, subscriptions) = ConvertInputs::new(&state.convert, window, cx);
+        let (convert_inputs, mut subscriptions) = ConvertInputs::new(&state.convert, window, cx);
+        let (cleanup_inputs, cleanup_subscriptions) = CleanupInputs::new(window, cx);
+        subscriptions.extend(cleanup_subscriptions);
 
         Self {
             state,
             controller,
             convert_inputs,
+            cleanup_inputs,
             _subscriptions: subscriptions,
             ticker: None,
             scan_ticker: None,
+            move_ticker: None,
         }
+    }
+
+    /// Cho các khối giao diện đọc trạng thái (ví dụ danh sách ảo hóa, nơi bộ dựng dòng chạy sau
+    /// khi `render` đã trả về).
+    pub(crate) fn state(&self) -> &AppState {
+        &self.state
     }
 
     /// Cổng vào duy nhất của mọi tương tác: giao diện gọi hàm này (qua `ui::send` / `ui::emit`),
@@ -104,6 +119,16 @@ impl AppRoot {
             UiEvent::CancelScan => {
                 self.controller.handle(&mut self.state, UiEvent::CancelScan);
                 self.scan_ticker = None;
+            }
+            UiEvent::ConfirmMove => {
+                self.controller.handle(&mut self.state, UiEvent::ConfirmMove);
+                if self.state.move_run.is_running() {
+                    self.start_move_ticker(cx);
+                }
+            }
+            UiEvent::CancelMove => {
+                self.controller.handle(&mut self.state, UiEvent::CancelMove);
+                self.move_ticker = None;
             }
             UiEvent::StartConvert => {
                 self.controller.handle(&mut self.state, UiEvent::StartConvert);
@@ -162,6 +187,32 @@ impl AppRoot {
         }));
     }
 
+    /// MOCK: như `start_ticker` nhưng cho việc di chuyển file. Bản thật: chuyển file ở tác vụ nền
+    /// rồi phát `UiEvent` báo tiến độ.
+    fn start_move_ticker(&mut self, cx: &mut Context<Self>) {
+        self.move_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(TICK_MS))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| root.tick_move(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Một nhịp di chuyển: chuyển thêm một đợt clip. Trả về `true` nếu còn việc để làm tiếp.
+    fn tick_move(&mut self, cx: &mut Context<Self>) -> bool {
+        self.controller.handle(&mut self.state, UiEvent::MoveTick);
+        cx.notify();
+        self.state.move_run.is_running()
+    }
+
     /// Một nhịp quét: đối chiếu thêm một đợt file. Trả về `true` nếu còn việc để làm tiếp.
     fn tick_scan(&mut self, cx: &mut Context<Self>) -> bool {
         self.controller.handle(&mut self.state, UiEvent::ScanTick);
@@ -208,6 +259,7 @@ impl Render for AppRoot {
                     .child(ui::workspace::render(
                         &self.state,
                         &self.convert_inputs,
+                        &self.cleanup_inputs,
                         &p,
                         cx,
                     )),

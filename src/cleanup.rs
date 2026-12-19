@@ -5,13 +5,23 @@
 //! "đã dùng hay chưa" nằm ở đây để quy tắc được giữ nguyên khi nối backend thật.
 
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, MoveOutcome};
 use crate::paths;
-use crate::state::{AppState, FolderId, ScanFolder, ScanProgress, UnusedClip, UsedSet};
+use crate::state::{
+    AppState, FolderId, LogLine, MoveItem, MoveJob, MoveProgress, ScanFolder, ScanProgress, ScanRun,
+    Tone, UnusedClip, UsedSet,
+};
 
 /// Số file đối chiếu mỗi nhịp (MOCK): đủ nhỏ để thanh tiến trình chạy mượt khi có hàng trăm file.
 pub const SCAN_CHUNK: usize = 25;
+
+/// Tên thư mục chờ xóa, nằm ngay trong thư mục rà soát gốc. Ứng dụng KHÔNG xóa file, chỉ chuyển vào đây.
+pub const HOLDING_DIR: &str = "_ChuaSuDung";
+
+/// Số clip chuyển mỗi nhịp (MOCK).
+pub const MOVE_CHUNK: usize = 12;
 
 /// Tỷ lệ clip "chưa dùng" vượt mức này thì cảnh báo người dùng kiểm tra đã nạp đủ XML chưa.
 pub const UNUSED_WARN_RATIO: f64 = 0.5;
@@ -112,6 +122,100 @@ pub fn advance(progress: &mut ScanProgress) -> bool {
             progress.used_count += 1;
         } else {
             progress.unused.push(UnusedClip::from_file(folder, file));
+        }
+        progress.done += 1;
+    }
+    progress.queue.is_empty()
+}
+
+/// Lý do chưa thể di chuyển (nếu có).
+pub fn move_blocker(state: &AppState) -> Option<&'static str> {
+    if state.move_run.is_running() {
+        return Some("Đang di chuyển file");
+    }
+    match &state.scan {
+        ScanRun::Finished(report) if report.cancelled => Some("Lần quét đã bị hủy, hãy quét lại"),
+        ScanRun::Finished(_) if state.review.selected_count() == 0 => {
+            Some("Chưa chọn clip nào để di chuyển")
+        }
+        ScanRun::Finished(_) => None,
+        _ => Some("Hãy quét thư mục trước"),
+    }
+}
+
+/// Dựng danh sách việc di chuyển từ các clip đang chọn.
+///
+/// Mỗi clip (cùng các file đi kèm) đi vào `<thư mục rà soát>/_ChuaSuDung/<đường dẫn con ban đầu>`,
+/// nên cấu trúc thư mục con được giữ nguyên.
+pub fn prepare_move(state: &AppState) -> Result<MoveProgress, &'static str> {
+    if let Some(reason) = move_blocker(state) {
+        return Err(reason);
+    }
+    let ScanRun::Finished(report) = &state.scan else {
+        return Err("Hãy quét thư mục trước");
+    };
+
+    let mut jobs = VecDeque::new();
+    for (index, clip) in report.unused.iter().enumerate() {
+        if !state.review.is_selected(index) {
+            continue;
+        }
+        let Some(folder) = state.folders.iter().find(|folder| folder.id == clip.folder) else {
+            continue;
+        };
+
+        let holding = folder.path.join(HOLDING_DIR);
+        let relative_dir = clip
+            .path
+            .parent()
+            .and_then(|dir| dir.strip_prefix(&folder.path).ok())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let target_dir = holding.join(relative_dir);
+
+        let mut items = vec![MoveItem {
+            from: clip.path.clone(),
+            to: target_dir.join(&clip.name),
+        }];
+        for sidecar in &clip.sidecars {
+            items.push(MoveItem {
+                from: clip.path.with_file_name(&sidecar.name),
+                to: target_dir.join(&sidecar.name),
+            });
+        }
+
+        jobs.push_back(MoveJob {
+            index,
+            name: clip.name.clone(),
+            items,
+            size_mb: clip.total_mb(),
+            holding,
+        });
+    }
+
+    if jobs.is_empty() {
+        return Err("Chưa chọn clip nào để di chuyển");
+    }
+    Ok(MoveProgress::new(jobs))
+}
+
+/// Chuyển tối đa `MOVE_CHUNK` clip. Trả về `true` khi đã hết hàng đợi.
+pub fn advance_move(progress: &mut MoveProgress, backend: &dyn Backend) -> bool {
+    for _ in 0..MOVE_CHUNK {
+        let Some(job) = progress.queue.pop_front() else {
+            break;
+        };
+
+        // BACKEND: chuyển clip và file đi kèm vào thư mục `_ChuaSuDung` (không xóa).
+        match backend.move_to_holding(&job) {
+            MoveOutcome::Moved => progress.note_moved(&job),
+            MoveOutcome::Failed(reason) => {
+                progress.failed += 1;
+                progress.log.push(LogLine::new(
+                    Tone::Danger,
+                    format!("Không chuyển được {}: {reason}", job.name),
+                ));
+            }
         }
         progress.done += 1;
     }

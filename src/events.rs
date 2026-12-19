@@ -7,7 +7,8 @@
 use std::path::PathBuf;
 
 use crate::state::{
-    CleanupView, ConvertView, ExtendEdge, FilterKind, FolderId, Page, PreviewFilter, TimelineId,
+    CleanupView, ConvertView, ExtendEdge, FilterKind, FolderId, Page, PreviewFilter, ReviewFilter,
+    TimelineId,
 };
 
 #[derive(Clone, Debug)]
@@ -73,4 +74,26 @@ pub enum UiEvent {
     ScanTick,
     /// Bấm "Hủy" khi đang quét.
     CancelScan,
+
+    // --- Dọn dẹp clip: chọn lọc và di chuyển ---
+    /// Đổi chữ tìm kiếm trong danh sách clip thừa.
+    SetReviewQuery(String),
+    /// Đổi nhóm clip hiển thị (tất cả / sẽ chuyển / giữ lại).
+    SetReviewFilter(ReviewFilter),
+    /// Chọn hoặc bỏ chọn một clip; file đi kèm của nó đi theo.
+    ToggleUnused(usize, bool),
+    /// Chọn tất cả hoặc bỏ chọn tất cả các clip đang hiển thị.
+    SelectVisible(bool),
+    /// Bấm "Di chuyển file": chuyển sang bước xác nhận cuối cùng.
+    RequestMove,
+    /// Bấm "Quay lại" ở bước xác nhận.
+    CancelConfirmMove,
+    /// Bấm "Xác nhận di chuyển".
+    ConfirmMove,
+    /// Nhịp của bộ đếm thời gian: chuyển tiếp một đợt clip. Bản thật thay bằng báo cáo từ tác vụ nền.
+    MoveTick,
+    /// Bấm "Hủy" khi đang di chuyển.
+    CancelMove,
+    /// Bấm "Mở" ở một thư mục `_ChuaSuDung` trong kết quả.
+    OpenHoldingDir(PathBuf),
 }

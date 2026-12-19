@@ -192,3 +192,43 @@ pub fn count_chip(color: Hsla, value: usize, label: &'static str, p: &Palette) -
         )
         .child(div().text_color(p.text_muted).child(label))
 }
+
+/// Viên thuốc lọc nhóm kèm số lượng (ví dụ "Sẽ xuất 38"); `active` là nhóm đang chọn.
+pub fn chip(
+    id: &'static str,
+    label: &'static str,
+    count: usize,
+    active: bool,
+    p: &Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = p.hover;
+    let (bg, fg, border) = if active {
+        (p.raised, p.text, p.border_strong)
+    } else {
+        (p.panel, p.text_muted, p.border)
+    };
+
+    h_flex()
+        .id(id)
+        .h(px(26.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(fg)
+        .when(!active, move |this| {
+            this.hover(move |style| style.bg(hover_bg))
+        })
+        .on_click(on_click)
+        .child(label)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(count.to_string()),
+        )
+}

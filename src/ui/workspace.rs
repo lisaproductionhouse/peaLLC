@@ -11,20 +11,21 @@ use gpui_kit::*;
 use crate::app::AppRoot;
 use crate::state::{AppState, Page};
 use crate::theme::Palette;
-use crate::ui::cleanup;
+use crate::ui::cleanup::{self, CleanupInputs};
 use crate::ui::convert::{self, ConvertInputs};
 use crate::ui::icons::{icon, Glyph};
 use crate::ui::{page_glyph, widgets};
 
 pub fn render(
     state: &AppState,
-    inputs: &ConvertInputs,
+    convert_inputs: &ConvertInputs,
+    cleanup_inputs: &CleanupInputs,
     p: &Palette,
     cx: &mut Context<AppRoot>,
 ) -> impl IntoElement {
     match state.page {
-        Page::Convert => convert::render(state, inputs, p, cx).into_any_element(),
-        Page::Cleanup => cleanup::render(state, p, cx).into_any_element(),
+        Page::Convert => convert::render(state, convert_inputs, p, cx).into_any_element(),
+        Page::Cleanup => cleanup::render(state, cleanup_inputs, p, cx).into_any_element(),
     }
 }
 
