@@ -22,6 +22,8 @@ mod controller;
 mod events;
 mod paths;
 mod plan;
+mod settings;
+mod shortcuts;
 mod state;
 mod theme;
 mod ui;
@@ -44,6 +46,8 @@ fn main() {
             gpui_kit::init(cx);
             // Chủ đề tối riêng của peaLLC (xem theme.rs).
             theme::install(cx);
+            // Phím tắt toàn ứng dụng (xem shortcuts.rs).
+            shortcuts::bind_keys(cx);
 
             let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
             let mut options = WindowOptions::default();

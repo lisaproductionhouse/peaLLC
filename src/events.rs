@@ -96,4 +96,10 @@ pub enum UiEvent {
     CancelMove,
     /// Bấm "Mở" ở một thư mục `_ChuaSuDung` trong kết quả.
     OpenHoldingDir(PathBuf),
+
+    // --- Thông báo nổi ---
+    /// Đóng một thông báo nổi.
+    DismissToast(u64),
+    /// Nhịp của bộ đếm thời gian: các thông báo nổi tự biến mất sau một lúc.
+    ToastTick,
 }

@@ -12,6 +12,9 @@ use std::path::Path;
 use crate::state::{ClipFacts, ExportJob, MediaFile, MoveJob};
 
 pub mod mock;
+// Khung sườn cho backend thật, chưa được nối (xem real.rs).
+#[allow(dead_code)]
+pub mod real;
 
 pub use mock::MockBackend;
 

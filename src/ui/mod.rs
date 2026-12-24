@@ -12,6 +12,7 @@ pub mod convert;
 pub mod icons;
 pub mod page_bar;
 pub mod source_panel;
+pub mod toasts;
 pub mod widgets;
 pub mod workspace;
 

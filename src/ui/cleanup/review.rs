@@ -70,6 +70,11 @@ impl CleanupInputs {
 // Góc nhìn
 // ---------------------------------------------------------------------------
 
+/// Có danh sách clip để hiển thị không (đã quét xong và còn clip chưa dùng)?
+pub fn has_list(state: &AppState) -> bool {
+    matches!(&state.scan, ScanRun::Finished(report) if !report.unused.is_empty())
+}
+
 pub fn render(
     state: &AppState,
     inputs: &CleanupInputs,
@@ -254,9 +259,16 @@ pub fn render(
         .into_any_element()
 }
 
-/// Khung thông báo khi chưa có gì để chọn lọc.
+/// Khung thông báo khi chưa có gì để chọn lọc. Chiếm trọn chiều cao còn lại để thanh hành động
+/// luôn nằm ở đáy cửa sổ.
 fn notice(title: &'static str, text: &'static str, p: &Palette) -> impl IntoElement {
-    v_flex().w_full().px(px(20.)).pt(px(10.)).child(
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px(px(20.))
+        .pt(px(10.))
+        .child(
         widgets::card(p).child(
             v_flex()
                 .w_full()

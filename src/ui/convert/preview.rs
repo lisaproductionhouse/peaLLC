@@ -1,29 +1,28 @@
 //! GÓC NHÌN "XEM TRƯỚC": từng clip sẽ được xuất hay bỏ qua, và vì sao.
 //!
-//! Danh sách vẽ lại ở mỗi lần đổi cấu hình, nên người dùng thấy ngay tác dụng của khoảng an
-//! toàn (thanh đoạn cắt phình ra, các đoạn gần nhau được gộp lại) và của từng bộ lọc.
+//! Danh sách vẽ lại mỗi khi đổi cấu hình, nên người dùng thấy ngay tác dụng của khoảng an toàn
+//! (thanh đoạn cắt phình ra, các đoạn gần nhau được gộp lại) và của từng bộ lọc.
+//!
+//! Là danh sách ẢO HÓA (`uniform_list`): chỉ vẽ những dòng đang nhìn thấy nên mượt kể cả khi có
+//! hàng nghìn clip. Mỗi dòng phải cao đúng `ROW_HEIGHT`.
 //!
 //! Thanh đoạn cắt vẽ vị trí các đoạn được dùng trên thời lượng của file gốc: nét đậm là đoạn
 //! thực sự dùng trên timeline, nét nhạt là phần khoảng an toàn cộng thêm.
-//!
-//! STAGE (Chặng 6): danh sách chưa ảo hóa nên chỉ vẽ tối đa `MAX_ROWS` dòng đầu. Khi làm danh sách
-//! clip thừa ở Chặng 5, hãy dùng chung một danh sách ảo hóa cho cả hai nơi.
+
+use std::ops::Range;
 
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppRoot;
 use crate::events::UiEvent;
-use crate::plan::{format_size, Decision, PlanItem, PlanSet};
+use crate::plan::{format_size, Decision, PlanItem};
 use crate::state::{AppState, PreviewFilter};
 use crate::theme::Palette;
 use crate::ui::{send, widgets};
 
-/// Số dòng tối đa được vẽ.
-const MAX_ROWS: usize = 300;
-/// Chiều cao tối đa của danh sách; vượt quá thì cuộn trong khung.
-const LIST_MAX_HEIGHT: f32 = 300.0;
+/// Chiều cao cố định của mỗi dòng (danh sách ảo hóa cần các dòng cao bằng nhau).
+const ROW_HEIGHT: f32 = 32.0;
 
 const BAR_WIDTH: f32 = 132.0;
 const COL_SIZE: f32 = 62.0;
@@ -31,18 +30,10 @@ const COL_USED: f32 = 44.0;
 const COL_SEGMENTS: f32 = 34.0;
 const COL_RESULT: f32 = 112.0;
 
-pub fn render(
-    state: &AppState,
-    plans: &PlanSet,
-    p: &Palette,
-    cx: &mut Context<AppRoot>,
-) -> impl IntoElement {
+pub fn render(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> AnyElement {
+    let plans = &state.plan;
     let filter = state.preview_filter;
-    let visible: Vec<&PlanItem> = plans
-        .items
-        .iter()
-        .filter(|item| matches_filter(filter, item))
-        .collect();
+    let visible_count = state.preview_visible.len();
 
     let chips: Vec<AnyElement> = PreviewFilter::ALL
         .iter()
@@ -56,56 +47,42 @@ pub fn render(
         })
         .collect();
 
-    let capped = visible.len() > MAX_ROWS;
-    let rows: Vec<AnyElement> = visible
-        .iter()
-        .take(MAX_ROWS)
-        .enumerate()
-        .map(|(index, item)| clip_row(index, item, p).into_any_element())
-        .collect();
-
     let list: AnyElement = if plans.items.is_empty() {
-        empty_note("Chưa có clip nào để xem trước. Nạp timeline hợp lệ ở cột bên trái.", p)
-            .into_any_element()
-    } else if rows.is_empty() {
+        empty_note(
+            "Chưa có clip nào để xem trước. Nạp timeline hợp lệ ở cột bên trái.",
+            p,
+        )
+        .into_any_element()
+    } else if visible_count == 0 {
         empty_note("Không có clip nào trong nhóm này.", p).into_any_element()
     } else {
-        v_flex()
-            .id("preview-list")
-            .w_full()
-            .max_h(px(LIST_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
+        uniform_list(
+            "preview-list",
+            visible_count,
+            cx.processor(|this, range, _window, _cx| rows(this.state(), range)),
+        )
+        .flex_1()
+        .min_h_0()
+        .into_any_element()
     };
 
     v_flex()
+        .flex_1()
+        .min_h_0()
         .w_full()
+        .px(px(20.))
+        .pt(px(8.))
+        .pb(px(10.))
         .gap(px(8.))
+        .child(h_flex().w_full().gap(px(6.)).children(chips))
         .child(
-            h_flex()
-                .w_full()
-                .gap(px(6.))
-                .children(chips)
-                .child(div().flex_1())
-                .when(capped, |this| {
-                    this.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted)
-                            .child(format!("Đang hiển thị {MAX_ROWS}/{} clip", visible.len())),
-                    )
-                }),
+            widgets::card(p)
+                .flex_1()
+                .min_h_0()
+                .child(header_row(p))
+                .child(list),
         )
-        .child(widgets::card(p).child(header_row(p)).child(list))
-}
-
-fn matches_filter(filter: PreviewFilter, item: &PlanItem) -> bool {
-    match filter {
-        PreviewFilter::All => true,
-        PreviewFilter::Export => item.plan.decision == Decision::Export,
-        PreviewFilter::Skipped => item.plan.decision != Decision::Export,
-    }
+        .into_any_element()
 }
 
 fn filter_chip(
@@ -135,6 +112,7 @@ fn header_row(p: &Palette) -> impl IntoElement {
     };
 
     h_flex()
+        .flex_none()
         .w_full()
         .h(px(26.))
         .gap(px(8.))
@@ -156,6 +134,20 @@ fn header_row(p: &Palette) -> impl IntoElement {
         .child(title("Đã dùng").w(px(COL_USED)).text_right())
         .child(title("Đoạn").w(px(COL_SEGMENTS)).text_right())
         .child(title("Kết quả").w(px(COL_RESULT)))
+}
+
+/// Dựng các dòng `range` của danh sách ảo hóa; chạy mỗi lần danh sách vẽ lại, chỉ cho những dòng
+/// đang nhìn thấy.
+fn rows(state: &AppState, range: Range<usize>) -> Vec<AnyElement> {
+    let p = Palette::dark();
+
+    range
+        .filter_map(|row| {
+            let index = *state.preview_visible.get(row)?;
+            let item = state.plan.items.get(index)?;
+            Some(clip_row(row, item, &p).into_any_element())
+        })
+        .collect()
 }
 
 fn clip_row(index: usize, item: &PlanItem, p: &Palette) -> impl IntoElement {
@@ -184,7 +176,7 @@ fn clip_row(index: usize, item: &PlanItem, p: &Palette) -> impl IntoElement {
     h_flex()
         .id(("clip-row", index))
         .w_full()
-        .h(px(32.))
+        .h(px(ROW_HEIGHT))
         .gap(px(8.))
         .px(px(12.))
         .hover(move |style| style.bg(hover_bg))
@@ -248,6 +240,7 @@ fn segment_bar(item: &PlanItem, p: &Palette) -> impl IntoElement {
 
 fn empty_note(text: &'static str, p: &Palette) -> impl IntoElement {
     div()
+        .flex_1()
         .w_full()
         .px(px(14.))
         .py(px(24.))

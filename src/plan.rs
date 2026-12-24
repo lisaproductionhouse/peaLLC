@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::paths;
 use crate::state::{
-    AppState, ClipFacts, ConvertSettings, ExportJob, FilterKind, LogLine, Tone,
+    AppState, ClipFacts, ConvertSettings, ExportJob, FilterKind, LogLine, PreviewFilter, Tone,
 };
 
 /// Số dòng nhật ký tối đa tạo ra trước khi chạy (cảnh báo biết trước).
@@ -86,6 +86,7 @@ pub struct PlanSummary {
     pub skipped: usize,
 }
 
+#[derive(Default)]
 pub struct PlanSet {
     pub items: Vec<PlanItem>,
     pub summary: PlanSummary,
@@ -348,4 +349,19 @@ pub fn format_size(megabytes: f64) -> String {
     } else {
         format!("{megabytes:.0} MB")
     }
+}
+
+/// Chỉ số các clip thuộc nhóm `filter` của góc nhìn Xem trước.
+pub fn visible_indices(plans: &PlanSet, filter: PreviewFilter) -> Vec<usize> {
+    plans
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| match filter {
+            PreviewFilter::All => true,
+            PreviewFilter::Export => item.plan.decision == Decision::Export,
+            PreviewFilter::Skipped => item.plan.decision != Decision::Export,
+        })
+        .map(|(index, _)| index)
+        .collect()
 }

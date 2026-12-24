@@ -9,7 +9,7 @@
 //! │ Timeline XML │                                             │
 //! │ (dùng chung) │                                             │
 //! ├──────────────┴─────────────────────────────────────────────┤
-//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.5.0│
+//! │ trạng thái            [ Chuyển đổi LLC ][ Dọn dẹp ]  v0.6.0│
 //! └────────────────────────────────────────────────────────────┘
 //! ```
 
@@ -22,7 +22,9 @@ use gpui_kit::*;
 use crate::backend::{self, Backend, MockBackend};
 use crate::controller::Controller;
 use crate::events::UiEvent;
-use crate::state::AppState;
+use crate::settings;
+use crate::shortcuts;
+use crate::state::{AppState, StatusMessage, Tone};
 use crate::theme::Palette;
 use crate::ui;
 use crate::ui::cleanup::CleanupInputs;
@@ -30,6 +32,9 @@ use crate::ui::convert::ConvertInputs;
 
 /// Nhịp của bộ đếm thời gian giả lập tiến trình chuyển đổi (mỗi nhịp xử lý một file).
 const TICK_MS: u64 = 40;
+
+/// Nhịp của bộ đếm thời gian làm các thông báo nổi tự biến mất.
+const TOAST_TICK_MS: u64 = 250;
 
 pub struct AppRoot {
     state: AppState,
@@ -47,6 +52,11 @@ pub struct AppRoot {
     scan_ticker: Option<Task<()>>,
     /// Như `ticker` nhưng cho việc di chuyển file vào `_ChuaSuDung`.
     move_ticker: Option<Task<()>>,
+    /// Vòng lặp làm thông báo nổi tự biến mất; chỉ chạy khi còn thông báo.
+    toast_ticker: Option<Task<()>>,
+    toast_active: bool,
+    /// Bản chữ của thiết lập đã ghi ra đĩa gần nhất, để chỉ ghi lại khi có thay đổi.
+    saved_settings: String,
 }
 
 impl AppRoot {
@@ -57,10 +67,21 @@ impl AppRoot {
         // └─────────────────────────────────────────────────────────────────────────┘
 
         let controller = Controller::new(service);
-        let state = AppState::new(controller.is_mock());
+        let mut state = AppState::new(controller.is_mock());
+
+        // Khôi phục thiết lập lần trước (khoảng an toàn, bộ lọc, nơi lưu). Danh sách timeline và thư
+        // mục footage thuộc về từng dự án nên luôn bắt đầu trống.
+        let (saved, restored) = settings::load();
+        state.convert = saved;
+        if restored {
+            state.status = StatusMessage::new(Tone::Info, "Đã khôi phục thiết lập lần trước");
+        }
+        let saved_settings = settings::encode(&state.convert);
+
         let (convert_inputs, mut subscriptions) = ConvertInputs::new(&state.convert, window, cx);
         let (cleanup_inputs, cleanup_subscriptions) = CleanupInputs::new(window, cx);
         subscriptions.extend(cleanup_subscriptions);
+        shortcuts::register(cx);
 
         Self {
             state,
@@ -71,6 +92,9 @@ impl AppRoot {
             ticker: None,
             scan_ticker: None,
             move_ticker: None,
+            toast_ticker: None,
+            toast_active: false,
+            saved_settings,
         }
     }
 
@@ -145,6 +169,52 @@ impl AppRoot {
             other => self.controller.handle(&mut self.state, other),
         }
         cx.notify();
+        self.persist_settings();
+        self.sync_toast_ticker(cx);
+    }
+
+    /// Ghi thiết lập ra đĩa nếu chúng vừa đổi. Việc ghi chỉ là một file chữ nhỏ.
+    fn persist_settings(&mut self) {
+        let text = settings::encode(&self.state.convert);
+        if text != self.saved_settings {
+            settings::save(&text);
+            self.saved_settings = text;
+        }
+    }
+
+    /// Bật vòng lặp làm thông báo nổi tự biến mất khi có thông báo mới.
+    fn sync_toast_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.state.toasts.is_empty() || self.toast_active {
+            return;
+        }
+
+        self.toast_active = true;
+        self.toast_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(TOAST_TICK_MS))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |root, cx| root.tick_toasts(cx))
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Một nhịp: giảm thời gian sống của các thông báo nổi. Trả về `true` nếu còn thông báo.
+    fn tick_toasts(&mut self, cx: &mut Context<Self>) -> bool {
+        self.controller.handle(&mut self.state, UiEvent::ToastTick);
+        cx.notify();
+
+        let alive = !self.state.toasts.is_empty();
+        if !alive {
+            self.toast_active = false;
+        }
+        alive
     }
 
     /// MOCK: mô phỏng việc xuất file kéo dài bằng một vòng lặp nhịp thời gian. Bản thật: chạy
@@ -210,6 +280,7 @@ impl AppRoot {
     fn tick_move(&mut self, cx: &mut Context<Self>) -> bool {
         self.controller.handle(&mut self.state, UiEvent::MoveTick);
         cx.notify();
+        self.sync_toast_ticker(cx);
         self.state.move_run.is_running()
     }
 
@@ -217,6 +288,7 @@ impl AppRoot {
     fn tick_scan(&mut self, cx: &mut Context<Self>) -> bool {
         self.controller.handle(&mut self.state, UiEvent::ScanTick);
         cx.notify();
+        self.sync_toast_ticker(cx);
         self.state.scan.is_running()
     }
 
@@ -225,6 +297,7 @@ impl AppRoot {
         self.controller
             .handle(&mut self.state, UiEvent::ConvertTick);
         cx.notify();
+        self.sync_toast_ticker(cx);
         self.state.run.is_running()
     }
 }
@@ -241,6 +314,7 @@ impl Render for AppRoot {
 
         v_flex()
             .id("app-root")
+            .relative()
             .size_full()
             .overflow_hidden()
             .bg(p.bg)
@@ -265,5 +339,7 @@ impl Render for AppRoot {
                     )),
             )
             .child(ui::page_bar::render(&self.state, &p, cx))
+            // Vẽ sau cùng để nổi lên trên mọi thứ khác.
+            .child(ui::toasts::render(&self.state, &p, cx))
     }
 }

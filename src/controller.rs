@@ -30,6 +30,9 @@ impl Controller {
     }
 
     pub fn handle(&self, state: &mut AppState, event: UiEvent) {
+        let refresh_plan = affects_plan(&event);
+        let refresh_preview = refresh_plan || matches!(event, UiEvent::SetPreviewFilter(_));
+
         match event {
             UiEvent::SelectPage(page) => state.page = page,
 
@@ -120,6 +123,22 @@ impl Controller {
                     format!("Mở thư mục {} (giả lập)", dir.display()),
                 );
             }
+
+            UiEvent::DismissToast(id) => state.toasts.retain(|toast| toast.id != id),
+            UiEvent::ToastTick => {
+                for toast in &mut state.toasts {
+                    toast.ticks_left = toast.ticks_left.saturating_sub(1);
+                }
+                state.toasts.retain(|toast| toast.ticks_left > 0);
+            }
+        }
+
+        // Kế hoạch xuất .llc chỉ tính lại khi timeline hoặc cấu hình đổi, không tính ở mỗi lần vẽ.
+        if refresh_plan {
+            state.plan = plan::build(state);
+        }
+        if refresh_preview {
+            state.preview_visible = plan::visible_indices(&state.plan, state.preview_filter);
         }
     }
 
@@ -285,6 +304,22 @@ impl Controller {
     }
 }
 
+/// Sự kiện nào làm đổi kết quả của `plan::build`.
+fn affects_plan(event: &UiEvent) -> bool {
+    matches!(
+        event,
+        UiEvent::DropPaths(_)
+            | UiEvent::RemoveTimeline(_)
+            | UiEvent::ClearTimelines
+            | UiEvent::SetExtend(..)
+            | UiEvent::SetFilterEnabled(..)
+            | UiEvent::SetFilterValue(..)
+            | UiEvent::DisableAllFilters
+            | UiEvent::SetSaveNextToSource(_)
+            | UiEvent::SetOutputDir(_)
+    )
+}
+
 fn start_convert(state: &mut AppState) {
     if state.run.is_running() {
         return;
@@ -336,6 +371,9 @@ fn finish_convert(state: &mut AppState, progress: RunProgress, cancelled: bool) 
         (Tone::Success, format!("Đã tạo {} file .llc", report.created))
     };
 
+    if !cancelled {
+        state.push_toast(tone, text.clone());
+    }
     state.status = StatusMessage::new(tone, text);
     state.run = ConvertRun::Finished(report);
 }
@@ -485,6 +523,9 @@ fn finish_scan(state: &mut AppState, progress: ScanProgress, cancelled: bool) {
         )
     };
 
+    if !cancelled {
+        state.push_toast(tone, text.clone());
+    }
     state.status = StatusMessage::new(tone, text);
     state.scan = ScanRun::Finished(report);
     if let ScanRun::Finished(report) = &state.scan {
@@ -622,6 +663,9 @@ fn finish_move(state: &mut AppState, progress: MoveProgress, cancelled: bool) {
         )
     };
 
+    if !cancelled {
+        state.push_toast(tone, text.clone());
+    }
     state.status = StatusMessage::new(tone, text);
     state.move_run = MoveRun::Finished(report);
 }

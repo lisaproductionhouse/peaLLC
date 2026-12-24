@@ -7,6 +7,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::paths;
+use crate::plan::PlanSet;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -256,6 +257,16 @@ impl FilterKind {
 
     pub fn index(self) -> usize {
         self as usize
+    }
+
+    /// Tên dùng trong file thiết lập (xem `settings.rs`).
+    pub fn key(self) -> &'static str {
+        match self {
+            FilterKind::MinSize => "min_size",
+            FilterKind::MaxUsedRatio => "max_used_ratio",
+            FilterKind::MaxSegments => "max_segments",
+            FilterKind::SourceExists => "source_exists",
+        }
     }
 
     /// Tên ngắn kèm phép so sánh, đứng ngay trước ô nhập số.
@@ -948,6 +959,25 @@ impl MoveRun {
 }
 
 // ---------------------------------------------------------------------------
+// Thông báo nổi (toast)
+// ---------------------------------------------------------------------------
+
+/// Số nhịp (mỗi nhịp 250 ms) một thông báo nổi tồn tại trước khi tự biến mất: khoảng 6 giây.
+pub const TOAST_TICKS: u32 = 24;
+
+/// Số thông báo nổi tối đa hiện cùng lúc; thông báo cũ nhất bị đẩy đi khi có thêm.
+pub const MAX_TOASTS: usize = 3;
+
+/// Thông báo nổi cho các sự kiện quan trọng (xong chuyển đổi, xong quét, xong di chuyển...).
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub id: u64,
+    pub tone: Tone,
+    pub text: String,
+    pub ticks_left: u32,
+}
+
+// ---------------------------------------------------------------------------
 // Trạng thái toàn ứng dụng
 // ---------------------------------------------------------------------------
 
@@ -964,11 +994,17 @@ pub struct AppState {
     pub scan: ScanRun,
     pub review: ReviewState,
     pub move_run: MoveRun,
+    /// Kế hoạch xuất .llc đã tính sẵn (làm mới khi timeline hoặc cấu hình đổi).
+    pub plan: PlanSet,
+    /// Chỉ số (trong `plan.items`) của các clip đang hiển thị ở góc nhìn Xem trước.
+    pub preview_visible: Vec<usize>,
+    pub toasts: Vec<Toast>,
     pub status: StatusMessage,
     /// `true` khi đang chạy backend giả lập (hiện nhãn "Giả lập").
     pub mock_mode: bool,
     next_id: u64,
     next_folder: u64,
+    next_toast: u64,
 }
 
 impl AppState {
@@ -985,16 +1021,34 @@ impl AppState {
             scan: ScanRun::Idle,
             review: ReviewState::default(),
             move_run: MoveRun::Idle,
+            plan: PlanSet::default(),
+            preview_visible: Vec::new(),
+            toasts: Vec::new(),
             status: StatusMessage::new(Tone::Info, "Sẵn sàng. Hãy nạp file timeline để bắt đầu."),
             mock_mode,
             next_id: 0,
             next_folder: 0,
+            next_toast: 0,
         }
     }
 
     pub fn next_timeline_id(&mut self) -> TimelineId {
         self.next_id += 1;
         TimelineId(self.next_id)
+    }
+
+    /// Thêm một thông báo nổi; khi đã đủ `MAX_TOASTS` thì bỏ thông báo cũ nhất.
+    pub fn push_toast(&mut self, tone: Tone, text: impl Into<String>) {
+        self.next_toast += 1;
+        self.toasts.push(Toast {
+            id: self.next_toast,
+            tone,
+            text: text.into(),
+            ticks_left: TOAST_TICKS,
+        });
+        while self.toasts.len() > MAX_TOASTS {
+            self.toasts.remove(0);
+        }
     }
 
     pub fn next_folder_id(&mut self) -> FolderId {
