@@ -25,17 +25,17 @@ actions!(
 /// Gắn phím vào các hành động. Gọi một lần khi khởi động, sau `gpui_kit::init`.
 pub fn bind_keys(cx: &mut App) {
     // "Secondary" trên macOS là Cmd, các hệ điều hành khác là Ctrl.
-    let modifier = if cfg!(target_os = "macos") {
-        "cmd"
+    let (k1, k2, ko, kenter) = if cfg!(target_os = "macos") {
+        ("cmd-1", "cmd-2", "cmd-o", "cmd-enter")
     } else {
-        "ctrl"
+        ("ctrl-1", "ctrl-2", "ctrl-o", "ctrl-enter")
     };
 
     cx.bind_keys([
-        KeyBinding::new(&format!("{modifier}-1"), ShowConvertPage, None),
-        KeyBinding::new(&format!("{modifier}-2"), ShowCleanupPage, None),
-        KeyBinding::new(&format!("{modifier}-o"), AddTimelines, None),
-        KeyBinding::new(&format!("{modifier}-enter"), RunPrimary, None),
+        KeyBinding::new(k1, ShowConvertPage, None),
+        KeyBinding::new(k2, ShowCleanupPage, None),
+        KeyBinding::new(ko, AddTimelines, None),
+        KeyBinding::new(kenter, RunPrimary, None),
         KeyBinding::new("escape", CancelCurrent, None),
     ]);
 }
