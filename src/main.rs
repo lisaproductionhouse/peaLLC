@@ -1,27 +1,30 @@
 //! peaLLC: điểm khởi động ứng dụng.
 //!
-//! Luồng dữ liệu một chiều, để dễ nối backend thật về sau:
+//! Luồng dữ liệu một chiều:
 //!
 //! ```text
 //! thao tác người dùng ─▶ UiEvent ─▶ AppRoot::dispatch ─▶ Controller::handle
-//!                                                          ├─▶ Backend (trait)   ← nối backend thật ở đây
-//!                                                          └─▶ AppState (cập nhật)
+//!                            ▲                             ├─▶ AppState (cập nhật)
+//!                            │                             └─▶ Effect (việc nặng)
+//!                            └──── luồng nền: effects::perform ─▶ Backend ─▶ engine::*
 //! AppRoot::render đọc AppState ─▶ ui::* dựng giao diện
 //! ```
 //!
-//! Nhãn dùng trong mã nguồn:
-//! - `BACKEND`: chỗ sẽ gọi logic thật (đọc XML, quét thư mục, ghi file...).
-//! - `OS-HOOK`: chỗ cần hộp thoại hoặc tính năng của hệ điều hành.
-//! - `MOCK`: dữ liệu giả lập, xóa khi đã có backend thật.
-//! - `STAGE`: giao diện tạm của chặng chưa làm.
+//! `engine/` là lõi xử lý (đọc FCP7 XML, ghi .llc, quét thư mục, di chuyển file), Rust thuần.
 
 mod app;
 mod backend;
 mod cleanup;
 mod controller;
+mod effects;
+mod engine;
 mod events;
+#[cfg(test)]
+mod flow_tests;
 mod paths;
 mod plan;
+mod settings;
+mod shortcuts;
 mod state;
 mod theme;
 mod ui;
@@ -44,6 +47,8 @@ fn main() {
             gpui_kit::init(cx);
             // Chủ đề tối riêng của peaLLC (xem theme.rs).
             theme::install(cx);
+            // Phím tắt toàn ứng dụng (xem shortcuts.rs).
+            shortcuts::bind_keys(cx);
 
             let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
             let mut options = WindowOptions::default();

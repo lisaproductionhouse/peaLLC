@@ -7,6 +7,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::paths;
+use crate::plan::PlanSet;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -65,8 +66,7 @@ pub struct TimelineId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimelineStatus {
-    /// BACKEND: backend thật đặt trạng thái này khi đang đọc file nặng (chạy nền).
-    #[allow(dead_code)]
+    /// Đang đọc file ở luồng nền.
     Reading,
     /// File hợp lệ, kèm số clip tìm thấy.
     Valid { clip_count: u32 },
@@ -74,7 +74,7 @@ pub enum TimelineStatus {
     Warning { reason: String },
 }
 
-/// Dữ kiện về MỘT clip (file media gốc) mà timeline sử dụng. Backend cung cấp (hiện là MOCK);
+/// Dữ kiện về MỘT clip (file media gốc) mà timeline sử dụng. Backend cung cấp;
 /// `plan.rs` dùng chúng cùng cấu hình để quyết định xuất hay bỏ qua.
 #[derive(Clone, Debug)]
 pub struct ClipFacts {
@@ -102,6 +102,10 @@ pub struct TimelineEntry {
     pub status: TimelineStatus,
     /// Các clip tìm thấy trong timeline (rỗng nếu file không hợp lệ).
     pub clips: Vec<ClipFacts>,
+    /// Mọi file media được khai báo trong timeline (kể cả audio): coi là đã dùng khi dọn dẹp.
+    pub referenced: Vec<PathBuf>,
+    /// Cảnh báo và ghi chú khi đọc file, hiện trong nhật ký chuyển đổi.
+    pub notes: Vec<LogLine>,
 }
 
 impl TimelineEntry {
@@ -122,8 +126,18 @@ impl TimelineEntry {
             kind,
             status,
             clips,
+            referenced: Vec::new(),
+            notes: Vec::new(),
         }
     }
+}
+
+/// Một đợt nạp timeline đang đọc ở luồng nền, để tổng kết một lần khi đọc xong hết.
+#[derive(Clone, Debug, Default)]
+pub struct ImportBatch {
+    pub ids: Vec<TimelineId>,
+    /// File bị bỏ qua vì đã có trong danh sách.
+    pub skipped: usize,
 }
 
 /// Số liệu tổng hợp từ mọi timeline đã nạp ("gộp dữ liệu").
@@ -256,6 +270,16 @@ impl FilterKind {
 
     pub fn index(self) -> usize {
         self as usize
+    }
+
+    /// Tên dùng trong file thiết lập (xem `settings.rs`).
+    pub fn key(self) -> &'static str {
+        match self {
+            FilterKind::MinSize => "min_size",
+            FilterKind::MaxUsedRatio => "max_used_ratio",
+            FilterKind::MaxSegments => "max_segments",
+            FilterKind::SourceExists => "source_exists",
+        }
     }
 
     /// Tên ngắn kèm phép so sánh, đứng ngay trước ô nhập số.
@@ -430,8 +454,9 @@ pub struct ExportJob {
     pub clip_name: String,
     /// Đường dẫn đầy đủ của file `.llc` sẽ ghi.
     pub output: PathBuf,
+    /// Tên thư mục con trong thư mục xuất, khi phải tách các clip trùng tên.
+    pub subfolder: Option<String>,
     /// Các đoạn cắt (giây) sau khi cộng khoảng an toàn và gộp.
-    #[allow(dead_code)] // BACKEND: backend thật ghi các đoạn này vào file .llc.
     pub segments: Vec<(f64, f64)>,
 }
 
@@ -462,6 +487,8 @@ pub struct RunProgress {
     pub skipped: usize,
     pub warnings: usize,
     pub log: Vec<LogLine>,
+    /// Người dùng bấm Hủy: dừng sau khi file đang ghi xong.
+    pub cancel_requested: bool,
     first_dir: Option<PathBuf>,
     mixed_dirs: bool,
 }
@@ -476,6 +503,7 @@ impl RunProgress {
             skipped,
             warnings,
             log,
+            cancel_requested: false,
             first_dir: None,
             mixed_dirs: false,
         }
@@ -546,7 +574,7 @@ pub struct FolderId(pub u64);
 pub struct ScanFolder {
     pub id: FolderId,
     pub path: PathBuf,
-    /// Số file media quét được ở lần quét gần nhất; `None` nếu chưa quét.
+    /// Số file quét được ở lần quét gần nhất; `None` nếu chưa quét.
     pub last_files: Option<usize>,
 }
 
@@ -585,12 +613,16 @@ pub struct Sidecar {
     pub size_mb: f64,
 }
 
-/// Một file media tìm thấy khi quét một thư mục. Backend cung cấp (hiện là MOCK).
+/// Một file tìm thấy khi quét một thư mục (video, audio, ảnh hoặc file khác), cùng các file đi
+/// kèm của nó. Backend cung cấp.
 #[derive(Clone, Debug)]
 pub struct MediaFile {
     pub path: PathBuf,
     pub size_mb: f64,
     pub sidecars: Vec<Sidecar>,
+    /// `true` nếu là video, audio hoặc ảnh. File khác vẫn được rà soát nhưng không tính vào tỷ
+    /// lệ cảnh báo "chưa dùng".
+    pub media: bool,
 }
 
 /// Một clip được xác định là chưa từng dùng trên bất kỳ timeline nào đã nạp.
@@ -602,6 +634,8 @@ pub struct UnusedClip {
     pub name: String,
     pub size_mb: f64,
     pub sidecars: Vec<Sidecar>,
+    /// Như `MediaFile::media`.
+    pub media: bool,
 }
 
 impl UnusedClip {
@@ -618,6 +652,7 @@ impl UnusedClip {
             name,
             size_mb: file.size_mb,
             sidecars: file.sidecars,
+            media: file.media,
         }
     }
 
@@ -637,43 +672,136 @@ impl UnusedClip {
 pub struct UsedSet {
     paths: HashSet<String>,
     names: HashSet<String>,
+    sequences: HashSet<FrameSequence>,
 }
 
 impl UsedSet {
     pub fn insert(&mut self, path: &Path) {
         self.paths.insert(paths::normalize(path));
-        self.names.insert(paths::file_name_lower(path));
+        let name = paths::file_name_lower(path);
+        self.sequences.extend(FrameSequence::parse(&name));
+        self.names.insert(name);
     }
 
     pub fn contains(&self, path: &Path) -> bool {
+        let name = paths::file_name_lower(path);
         self.paths.contains(&paths::normalize(path))
-            || self.names.contains(&paths::file_name_lower(path))
+            || self.names.contains(&name)
+            || self.sequences.iter().any(|sequence| sequence.contains(&name))
+    }
+}
+
+/// Định dạng gần như chỉ tồn tại dưới dạng chuỗi khung hình (mỗi khung một file).
+const FRAME_EXTENSIONS: &[&str] = &["dpx", "exr", "cin", "tga"];
+
+/// Chuỗi ảnh mà timeline dùng: mọi khung hình của nó đều được coi là đã dùng, nếu không thì
+/// trang Dọn dẹp sẽ đề xuất chuyển đi từng khung của một clip đang dùng.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FrameSequence {
+    prefix: String,
+    suffix: String,
+    /// Khung đầu và khung cuối khi XML ghi rõ dạng `[0001-0100]`; `None` là mọi số.
+    frames: Option<(u64, u64)>,
+}
+
+impl FrameSequence {
+    /// `name` là tên file viết thường lấy từ XML.
+    fn parse(name: &str) -> Option<Self> {
+        // DaVinci Resolve gọi cả chuỗi bằng một tên, ví dụ `shot.[0001-0100].exr`.
+        if let Some((prefix, rest)) = name.rsplit_once('[') {
+            if let Some((range, suffix)) = rest.split_once(']') {
+                if let Some((first, last)) = range.split_once('-') {
+                    if let (Ok(first), Ok(last)) = (first.parse(), last.parse()) {
+                        return Some(Self {
+                            prefix: prefix.to_string(),
+                            suffix: suffix.to_string(),
+                            frames: Some((first, last)),
+                        });
+                    }
+                }
+            }
+        }
+        // Có khi XML chỉ ghi khung đầu, ví dụ `shot.0001.dpx`.
+        let (stem, extension) = name.rsplit_once('.')?;
+        let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        (FRAME_EXTENSIONS.contains(&extension) && prefix.len() < stem.len()).then(|| Self {
+            prefix: prefix.to_string(),
+            suffix: format!(".{extension}"),
+            frames: None,
+        })
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        name.strip_prefix(&self.prefix)
+            .and_then(|rest| rest.strip_suffix(&self.suffix))
+            .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|number| match self.frames {
+                Some((first, last)) => number
+                    .parse::<u64>()
+                    .is_ok_and(|frame| (first..=last).contains(&frame)),
+                None => true,
+            })
     }
 }
 
 /// Tiến trình của một lần quét đang chạy.
 #[derive(Clone, Debug)]
 pub struct ScanProgress {
-    /// File chờ đối chiếu, kèm thư mục rà soát sở hữu file đó.
-    pub queue: VecDeque<(FolderId, MediaFile)>,
+    /// Mã lần quét: kết quả liệt kê của một lần quét đã hủy bị bỏ qua.
+    pub id: u64,
+    /// Thư mục chưa liệt kê xong (thư mục đầu hàng đang được liệt kê ở luồng nền).
+    pub pending: VecDeque<(FolderId, PathBuf)>,
+    /// Tổng số thư mục của lần quét.
+    pub folders: usize,
+    /// Số file đã thấy và số file đã đối chiếu (đối chiếu ngay khi liệt kê xong một thư mục).
     pub total: usize,
     pub done: usize,
     pub used_count: usize,
+    /// Trong số file đã thấy, bao nhiêu là video, audio hoặc ảnh.
+    pub media_total: usize,
     pub unused: Vec<UnusedClip>,
     /// Số file tìm thấy ở mỗi thư mục (sau khi loại file trùng giữa các thư mục lồng nhau).
     pub folder_files: Vec<(FolderId, usize)>,
-    pub used_set: UsedSet,
+    /// Đường dẫn đã thấy, để mỗi file chỉ tính một lần khi các thư mục lồng nhau.
+    pub seen: HashSet<String>,
+    /// Đóng hộp để `ScanRun` không phình to vì một trường chỉ dùng khi đang quét.
+    pub used_set: Box<UsedSet>,
 }
 
 impl ScanProgress {
+    /// Số thứ tự (từ 1) của thư mục đang liệt kê.
+    pub fn current_folder(&self) -> usize {
+        (self.folders.saturating_sub(self.pending.len()) + 1).min(self.folders)
+    }
+
+    /// Tiến độ 0..=1, tính theo số thư mục đã liệt kê xong.
+    pub fn fraction(&self) -> f32 {
+        if self.folders == 0 {
+            0.0
+        } else {
+            self.folders.saturating_sub(self.pending.len()) as f32 / self.folders as f32
+        }
+    }
+
+    /// Dòng mô tả tiến độ. Tổng số file chỉ biết dần khi liệt kê từng thư mục.
+    pub fn label(&self) -> String {
+        let place = format!("Đang quét thư mục {}/{}…", self.current_folder(), self.folders);
+        if self.total == 0 {
+            place
+        } else {
+            format!("{place} đã thấy {} file", self.total)
+        }
+    }
+
     pub fn into_report(self, cancelled: bool) -> ScanReport {
         let unused_mb: f64 = self.unused.iter().map(UnusedClip::total_mb).sum();
         ScanReport {
             scanned: self.done,
             used: self.used_count,
+            media_scanned: self.media_total,
             unused: self.unused,
             unused_mb,
-            folders: self.folder_files.len(),
+            folders: self.folders,
             cancelled,
         }
     }
@@ -684,6 +812,8 @@ impl ScanProgress {
 pub struct ScanReport {
     pub scanned: usize,
     pub used: usize,
+    /// Trong số file đã quét, bao nhiêu là video, audio hoặc ảnh.
+    pub media_scanned: usize,
     pub unused: Vec<UnusedClip>,
     /// Tổng dung lượng giải phóng được nếu dọn hết (clip cùng file đi kèm).
     pub unused_mb: f64,
@@ -692,12 +822,14 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
-    /// Tỷ lệ clip chưa dùng trên tổng số file đã quét (0..=1).
+    /// Tỷ lệ video, audio, ảnh chưa dùng trên tổng số file loại đó đã quét (0..=1). File khác
+    /// không tính: timeline không bao giờ dùng chúng nên sẽ làm cảnh báo bật oan.
     pub fn unused_ratio(&self) -> f64 {
-        if self.scanned == 0 {
+        if self.media_scanned == 0 {
             0.0
         } else {
-            self.unused.len() as f64 / self.scanned as f64
+            let unused = self.unused.iter().filter(|clip| clip.media).count();
+            unused as f64 / self.media_scanned as f64
         }
     }
 }
@@ -871,6 +1003,8 @@ pub struct MoveProgress {
     pub moved_indices: Vec<usize>,
     pub holding: Vec<HoldingDir>,
     pub log: Vec<LogLine>,
+    /// Người dùng bấm Hủy: dừng sau khi clip đang chuyển xong.
+    pub cancel_requested: bool,
 }
 
 impl MoveProgress {
@@ -886,6 +1020,7 @@ impl MoveProgress {
             moved_indices: Vec::new(),
             holding: Vec::new(),
             log: Vec::new(),
+            cancel_requested: false,
         }
     }
 
@@ -948,6 +1083,25 @@ impl MoveRun {
 }
 
 // ---------------------------------------------------------------------------
+// Thông báo nổi (toast)
+// ---------------------------------------------------------------------------
+
+/// Số nhịp (mỗi nhịp 250 ms) một thông báo nổi tồn tại trước khi tự biến mất: khoảng 6 giây.
+pub const TOAST_TICKS: u32 = 24;
+
+/// Số thông báo nổi tối đa hiện cùng lúc; thông báo cũ nhất bị đẩy đi khi có thêm.
+pub const MAX_TOASTS: usize = 3;
+
+/// Thông báo nổi cho các sự kiện quan trọng (xong chuyển đổi, xong quét, xong di chuyển...).
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub id: u64,
+    pub tone: Tone,
+    pub text: String,
+    pub ticks_left: u32,
+}
+
+// ---------------------------------------------------------------------------
 // Trạng thái toàn ứng dụng
 // ---------------------------------------------------------------------------
 
@@ -964,11 +1118,20 @@ pub struct AppState {
     pub scan: ScanRun,
     pub review: ReviewState,
     pub move_run: MoveRun,
+    /// Kế hoạch xuất .llc đã tính sẵn (làm mới khi timeline hoặc cấu hình đổi).
+    pub plan: PlanSet,
+    /// Chỉ số (trong `plan.items`) của các clip đang hiển thị ở góc nhìn Xem trước.
+    pub preview_visible: Vec<usize>,
+    pub toasts: Vec<Toast>,
     pub status: StatusMessage,
     /// `true` khi đang chạy backend giả lập (hiện nhãn "Giả lập").
     pub mock_mode: bool,
+    /// Các timeline đang chờ đọc xong.
+    pub import_batch: ImportBatch,
+    next_scan: u64,
     next_id: u64,
     next_folder: u64,
+    next_toast: u64,
 }
 
 impl AppState {
@@ -985,16 +1148,48 @@ impl AppState {
             scan: ScanRun::Idle,
             review: ReviewState::default(),
             move_run: MoveRun::Idle,
+            plan: PlanSet::default(),
+            preview_visible: Vec::new(),
+            toasts: Vec::new(),
             status: StatusMessage::new(Tone::Info, "Sẵn sàng. Hãy nạp file timeline để bắt đầu."),
             mock_mode,
+            import_batch: ImportBatch::default(),
+            next_scan: 0,
             next_id: 0,
             next_folder: 0,
+            next_toast: 0,
         }
     }
 
     pub fn next_timeline_id(&mut self) -> TimelineId {
         self.next_id += 1;
         TimelineId(self.next_id)
+    }
+
+    /// Thêm một thông báo nổi; khi đã đủ `MAX_TOASTS` thì bỏ thông báo cũ nhất.
+    pub fn push_toast(&mut self, tone: Tone, text: impl Into<String>) {
+        self.next_toast += 1;
+        self.toasts.push(Toast {
+            id: self.next_toast,
+            tone,
+            text: text.into(),
+            ticks_left: TOAST_TICKS,
+        });
+        while self.toasts.len() > MAX_TOASTS {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn next_scan_id(&mut self) -> u64 {
+        self.next_scan += 1;
+        self.next_scan
+    }
+
+    /// Còn timeline đang đọc ở luồng nền.
+    pub fn is_reading(&self) -> bool {
+        self.timelines
+            .iter()
+            .any(|entry| entry.status == TimelineStatus::Reading)
     }
 
     pub fn next_folder_id(&mut self) -> FolderId {

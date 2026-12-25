@@ -112,3 +112,22 @@ pub fn tabs_row(tabs: Vec<AnyElement>, state: &AppState, p: &Palette) -> impl In
                 .child(source_chip(state, p)),
         )
 }
+
+/// Khung cuộn cho các góc nhìn có nội dung dài hơn màn hình (lề ngang 20, rộng tối đa 780).
+pub fn scroll_body(content: impl IntoElement) -> AnyElement {
+    v_flex()
+        .id("workspace")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(780.))
+                .px(px(20.))
+                .pt(px(10.))
+                .pb(px(12.))
+                .child(content),
+        )
+        .into_any_element()
+}

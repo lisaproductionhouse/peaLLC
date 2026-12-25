@@ -37,25 +37,26 @@ pub fn render(
     p: &Palette,
     cx: &mut Context<AppRoot>,
 ) -> impl IntoElement {
-    let in_review = state.cleanup_view == CleanupView::Review;
+    // Chỉ khi thực sự có danh sách để rà soát mới bỏ tiêu đề trang (để dành chỗ cho danh sách);
+    // lúc chưa có dữ liệu thì tiêu đề vẫn hiện như các tab khác.
+    let hide_title = state.cleanup_view == CleanupView::Review && review::has_list(state);
 
-    // Góc nhìn Clip thừa bỏ tiêu đề trang để dành chỗ cho danh sách.
     let header = v_flex()
         .flex_none()
         .w_full()
         .px(px(20.))
         .pt(px(12.))
         .gap(px(10.))
-        .when(!in_review, |this| {
+        .when(!hide_title, |this| {
             this.max_w(px(780.))
                 .child(workspace::page_header(Page::Cleanup, p))
         })
         .child(tabs_row(state, p, cx));
 
     let body: AnyElement = match state.cleanup_view {
-        CleanupView::Folders => scroll_body(folders::render(state, p, cx)),
+        CleanupView::Folders => workspace::scroll_body(folders::render(state, p, cx)),
         CleanupView::Review => review::render(state, inputs, p, cx),
-        CleanupView::Result => scroll_body(result::render(state, p, cx)),
+        CleanupView::Result => workspace::scroll_body(result::render(state, p, cx)),
     };
 
     v_flex()
@@ -66,25 +67,6 @@ pub fn render(
         .child(header)
         .child(body)
         .child(action_bar(state, p, cx))
-}
-
-/// Khung cuộn cho các góc nhìn có nội dung dài hơn màn hình.
-fn scroll_body(content: impl IntoElement) -> AnyElement {
-    v_flex()
-        .id("workspace")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(
-            v_flex()
-                .w_full()
-                .max_w(px(780.))
-                .px(px(20.))
-                .pt(px(10.))
-                .pb(px(12.))
-                .child(content),
-        )
-        .into_any_element()
 }
 
 /// Hàng tab chuyển góc nhìn; tab "Clip thừa" kèm số clip tìm thấy sau khi quét xong.
@@ -136,13 +118,8 @@ fn action_bar(state: &AppState, p: &Palette, cx: &mut Context<AppRoot>) -> impl 
         )
         .into_any_element()
     } else if let ScanRun::Running(progress) = &state.scan {
-        let fraction = fraction(progress.done, progress.total);
-        widgets::progress_line(
-            fraction,
-            format!("Đang quét {}/{} file…", progress.done, progress.total),
-            p,
-        )
-        .into_any_element()
+        // Tổng số file chỉ biết dần, nên tiến độ tính theo thư mục.
+        widgets::progress_line(progress.fraction(), progress.label(), p).into_any_element()
     } else if confirming {
         confirm_text(state, p).into_any_element()
     } else {

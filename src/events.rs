@@ -6,9 +6,10 @@
 
 use std::path::PathBuf;
 
+use crate::backend::{ExportOutcome, MoveOutcome, TimelineInspection};
 use crate::state::{
-    CleanupView, ConvertView, ExtendEdge, FilterKind, FolderId, Page, PreviewFilter, ReviewFilter,
-    TimelineId,
+    CleanupView, ConvertView, ExportJob, ExtendEdge, FilterKind, FolderId, MediaFile, MoveJob,
+    Page, PreviewFilter, ReviewFilter, TimelineId,
 };
 
 #[derive(Clone, Debug)]
@@ -26,6 +27,10 @@ pub enum UiEvent {
     RemoveTimeline(TimelineId),
     /// Xóa tất cả timeline khỏi danh sách.
     ClearTimelines,
+    /// Tác vụ nền đã đọc xong một file timeline.
+    TimelineInspected(TimelineId, TimelineInspection),
+    /// Không mở được hộp thoại chọn file của hệ điều hành.
+    DialogFailed(String),
 
     // --- Chuyển đổi LLC: cấu hình ---
     /// Đổi khoảng an toàn (giây) ở một đầu của đoạn cắt.
@@ -50,8 +55,8 @@ pub enum UiEvent {
     SetPreviewFilter(PreviewFilter),
     /// Bấm "Chuyển đổi".
     StartConvert,
-    /// Nhịp của bộ đếm thời gian: xử lý tiếp một file. Bản thật thay bằng báo cáo từ tác vụ nền.
-    ConvertTick,
+    /// Tác vụ nền đã ghi xong (hoặc lỗi) một file .llc.
+    LlcExported(ExportJob, ExportOutcome),
     /// Bấm "Hủy" khi đang chuyển đổi.
     CancelConvert,
     /// Bấm "Mở thư mục" ở kết quả.
@@ -70,8 +75,12 @@ pub enum UiEvent {
     ClearScanFolders,
     /// Bấm "Quét và so sánh".
     StartScan,
-    /// Nhịp của bộ đếm thời gian: đối chiếu tiếp một đợt file. Bản thật thay bằng báo cáo từ tác vụ nền.
-    ScanTick,
+    /// Tác vụ nền đã liệt kê xong một thư mục của lần quét `scan`.
+    FolderListed {
+        scan: u64,
+        folder: FolderId,
+        files: Vec<MediaFile>,
+    },
     /// Bấm "Hủy" khi đang quét.
     CancelScan,
 
@@ -90,10 +99,16 @@ pub enum UiEvent {
     CancelConfirmMove,
     /// Bấm "Xác nhận di chuyển".
     ConfirmMove,
-    /// Nhịp của bộ đếm thời gian: chuyển tiếp một đợt clip. Bản thật thay bằng báo cáo từ tác vụ nền.
-    MoveTick,
+    /// Tác vụ nền đã chuyển xong (hoặc lỗi) một clip.
+    ClipMoved(MoveJob, MoveOutcome),
     /// Bấm "Hủy" khi đang di chuyển.
     CancelMove,
     /// Bấm "Mở" ở một thư mục `_ChuaSuDung` trong kết quả.
     OpenHoldingDir(PathBuf),
+
+    // --- Thông báo nổi ---
+    /// Đóng một thông báo nổi.
+    DismissToast(u64),
+    /// Nhịp của bộ đếm thời gian: các thông báo nổi tự biến mất sau một lúc.
+    ToastTick,
 }

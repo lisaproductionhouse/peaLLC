@@ -1,29 +1,24 @@
 //! LOGIC DỌN DẸP CLIP (thuần Rust, không dính GPUI): phát hiện thư mục lồng nhau, chuẩn bị một
-//! lần quét, và đối chiếu từng đợt file với tập clip đã dùng trên các timeline.
+//! lần quét, và đối chiếu file của từng thư mục với tập clip đã dùng trên các timeline.
 //!
-//! Backend chỉ cần liệt kê file media của một thư mục (`Backend::list_media`). Việc quyết định
-//! "đã dùng hay chưa" nằm ở đây để quy tắc được giữ nguyên khi nối backend thật.
+//! Backend chỉ liệt kê file của một thư mục (`Backend::list_media`). Việc quyết định
+//! "đã dùng hay chưa" nằm ở đây.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
-use crate::backend::{Backend, MoveOutcome};
+use crate::backend::MoveOutcome;
 use crate::paths;
 use crate::state::{
-    AppState, FolderId, LogLine, MoveItem, MoveJob, MoveProgress, ScanFolder, ScanProgress, ScanRun,
-    Tone, UnusedClip, UsedSet,
+    AppState, FolderId, LogLine, MediaFile, MoveItem, MoveJob, MoveProgress, ScanFolder,
+    ScanProgress, ScanRun, Tone, UnusedClip, UsedSet,
 };
-
-/// Số file đối chiếu mỗi nhịp (MOCK): đủ nhỏ để thanh tiến trình chạy mượt khi có hàng trăm file.
-pub const SCAN_CHUNK: usize = 25;
 
 /// Tên thư mục chờ xóa, nằm ngay trong thư mục rà soát gốc. Ứng dụng KHÔNG xóa file, chỉ chuyển vào đây.
 pub const HOLDING_DIR: &str = "_ChuaSuDung";
 
-/// Số clip chuyển mỗi nhịp (MOCK).
-pub const MOVE_CHUNK: usize = 12;
-
-/// Tỷ lệ clip "chưa dùng" vượt mức này thì cảnh báo người dùng kiểm tra đã nạp đủ XML chưa.
+/// Tỷ lệ video/audio/ảnh "chưa dùng" vượt mức này thì cảnh báo người dùng kiểm tra đã nạp đủ
+/// XML chưa.
 pub const UNUSED_WARN_RATIO: f64 = 0.5;
 
 /// Các cặp (cha, con) trong danh sách: thư mục cha chứa thư mục con.
@@ -49,6 +44,10 @@ pub fn nested_ids(folders: &[ScanFolder]) -> HashSet<FolderId> {
 
 /// Lý do chưa thể quét (nếu có).
 pub fn blocker(state: &AppState) -> Option<&'static str> {
+    // Quét khi còn file đang đọc thì clip của file đó sẽ bị coi nhầm là chưa dùng.
+    if state.is_reading() {
+        return Some("Đang đọc timeline, vui lòng đợi");
+    }
     if state.summary().valid == 0 {
         return Some("Chưa có timeline hợp lệ để đối chiếu");
     }
@@ -58,24 +57,27 @@ pub fn blocker(state: &AppState) -> Option<&'static str> {
     None
 }
 
-/// Tập mọi file media mà các timeline đã nạp sử dụng.
+/// Tập mọi file mà các timeline đã nạp sử dụng: clip trên track video, mọi file khác được khai
+/// báo trong XML (audio, timeline lồng...), và chính các file timeline (không bao giờ bị chuyển).
 pub fn used_set(state: &AppState) -> UsedSet {
     let mut used = UsedSet::default();
-    for clip in state
-        .timelines
-        .iter()
-        .flat_map(|timeline| timeline.clips.iter())
-    {
-        used.insert(&clip.source);
+    for timeline in &state.timelines {
+        used.insert(&timeline.path);
+        for clip in &timeline.clips {
+            used.insert(&clip.source);
+        }
+        for file in &timeline.referenced {
+            used.insert(file);
+        }
     }
     used
 }
 
-/// Chuẩn bị một lần quét: liệt kê file của từng thư mục rồi xếp vào hàng đợi.
+/// Chuẩn bị một lần quét: xếp các thư mục vào hàng đợi liệt kê.
 ///
-/// Khi các thư mục lồng nhau, thư mục ngoài cùng được "sở hữu" file trước và mỗi file chỉ được
-/// quét một lần. Giao diện vẫn cảnh báo người dùng về việc lồng nhau.
-pub fn prepare(state: &AppState, backend: &dyn Backend) -> Result<ScanProgress, &'static str> {
+/// Khi các thư mục lồng nhau, thư mục ngoài cùng được liệt kê trước nên "sở hữu" file, và mỗi
+/// file chỉ được tính một lần. Giao diện vẫn cảnh báo người dùng về việc lồng nhau.
+pub fn prepare(state: &AppState, id: u64) -> Result<ScanProgress, &'static str> {
     if let Some(reason) = blocker(state) {
         return Err(reason);
     }
@@ -83,49 +85,46 @@ pub fn prepare(state: &AppState, backend: &dyn Backend) -> Result<ScanProgress, 
     let mut order: Vec<&ScanFolder> = state.folders.iter().collect();
     order.sort_by_key(|folder| paths::normalize(&folder.path).len());
 
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut queue = VecDeque::new();
-    let mut folder_files = Vec::new();
-
-    for folder in order {
-        let mut count = 0usize;
-        // BACKEND: liệt kê file media của thư mục này, kèm file đi kèm (sidecar) của từng clip.
-        // Bản thật cần bỏ qua thư mục `_ChuaSuDung` (file đã dọn từ trước) và nên chạy nền.
-        for file in backend.list_media(&folder.path) {
-            if seen.insert(paths::normalize(&file.path)) {
-                queue.push_back((folder.id, file));
-                count += 1;
-            }
-        }
-        folder_files.push((folder.id, count));
-    }
-
     Ok(ScanProgress {
-        total: queue.len(),
-        queue,
+        id,
+        pending: order
+            .iter()
+            .map(|folder| (folder.id, folder.path.clone()))
+            .collect(),
+        folders: order.len(),
+        total: 0,
         done: 0,
         used_count: 0,
+        media_total: 0,
         unused: Vec::new(),
-        folder_files,
-        used_set: used_set(state),
+        folder_files: Vec::new(),
+        seen: HashSet::new(),
+        used_set: Box::new(used_set(state)),
     })
 }
 
-/// Đối chiếu tối đa `SCAN_CHUNK` file. Trả về `true` khi đã hết hàng đợi.
-pub fn advance(progress: &mut ScanProgress) -> bool {
-    for _ in 0..SCAN_CHUNK {
-        let Some((folder, file)) = progress.queue.pop_front() else {
-            break;
-        };
-
+/// Đối chiếu các file của một thư mục vừa liệt kê xong.
+pub fn collect(progress: &mut ScanProgress, folder: FolderId, files: Vec<MediaFile>) {
+    let mut count = 0usize;
+    for mut file in files {
+        if !progress.seen.insert(paths::normalize(&file.path)) {
+            continue;
+        }
+        count += 1;
+        progress.media_total += usize::from(file.media);
         if progress.used_set.contains(&file.path) {
             progress.used_count += 1;
         } else {
+            // File đi kèm mà timeline đang dùng (hoặc là một timeline đã nạp) thì ở lại.
+            let used = &progress.used_set;
+            file.sidecars
+                .retain(|sidecar| !used.contains(&file.path.with_file_name(&sidecar.name)));
             progress.unused.push(UnusedClip::from_file(folder, file));
         }
-        progress.done += 1;
     }
-    progress.queue.is_empty()
+    progress.total += count;
+    progress.done += count;
+    progress.folder_files.push((folder, count));
 }
 
 /// Lý do chưa thể di chuyển (nếu có).
@@ -199,25 +198,17 @@ pub fn prepare_move(state: &AppState) -> Result<MoveProgress, &'static str> {
     Ok(MoveProgress::new(jobs))
 }
 
-/// Chuyển tối đa `MOVE_CHUNK` clip. Trả về `true` khi đã hết hàng đợi.
-pub fn advance_move(progress: &mut MoveProgress, backend: &dyn Backend) -> bool {
-    for _ in 0..MOVE_CHUNK {
-        let Some(job) = progress.queue.pop_front() else {
-            break;
-        };
-
-        // BACKEND: chuyển clip và file đi kèm vào thư mục `_ChuaSuDung` (không xóa).
-        match backend.move_to_holding(&job) {
-            MoveOutcome::Moved => progress.note_moved(&job),
-            MoveOutcome::Failed(reason) => {
-                progress.failed += 1;
-                progress.log.push(LogLine::new(
-                    Tone::Danger,
-                    format!("Không chuyển được {}: {reason}", job.name),
-                ));
-            }
+/// Ghi nhận kết quả chuyển một clip.
+pub fn apply_move(progress: &mut MoveProgress, job: &MoveJob, outcome: MoveOutcome) {
+    match outcome {
+        MoveOutcome::Moved => progress.note_moved(job),
+        MoveOutcome::Failed(reason) => {
+            progress.failed += 1;
+            progress.log.push(LogLine::new(
+                Tone::Danger,
+                format!("Không chuyển được {}: {reason}", job.name),
+            ));
         }
-        progress.done += 1;
     }
-    progress.queue.is_empty()
+    progress.done += 1;
 }

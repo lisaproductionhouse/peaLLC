@@ -1,20 +1,28 @@
-//! BỘ ĐIỀU KHIỂN: nhận `UiEvent`, cập nhật `AppState`, gọi `Backend` khi cần.
+//! BỘ ĐIỀU KHIỂN: nhận `UiEvent`, cập nhật `AppState`, trả về việc nặng cần chạy nền (`Effect`).
 //!
-//! Rust thuần (không dính GPUI) nên sau này có thể viết test trực tiếp cho module này.
+//! Rust thuần (không dính GPUI) nên viết test trực tiếp được cho module này.
+//!
+//! Việc nặng chạy theo từng bước một: mỗi lúc một file `.llc`, một thư mục, hoặc một clip; kết
+//! quả quay về dưới dạng `UiEvent` rồi `Controller` giao bước kế tiếp. Timeline thì được đọc
+//! song song vì chúng độc lập với nhau.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::backend::{Backend, ExportOutcome, TimelineInspection};
+use crate::backend::{Backend, ExportOutcome, MoveOutcome, TimelineInspection};
 use crate::cleanup;
+use crate::effects::Effect;
 use crate::events::UiEvent;
 use crate::plan::{self, format_size};
 use crate::state::{
-    AppState, CleanupView, ConvertRun, ConvertSettings, ConvertView, ExtendEdge, FilterKind,
-    FolderId, LogLine, MoveProgress, MoveRun, Page, RunProgress, ScanFolder, ScanProgress, ScanRun,
-    StatusMessage, TimelineEntry, TimelineId, TimelineStatus, Tone, UnusedClip, EXTEND_SPEC,
+    AppState, CleanupView, ConvertRun, ConvertSettings, ConvertView, ExportJob, ExtendEdge,
+    FilterKind, FolderId, LogLine, MediaFile, MoveJob, MoveProgress, MoveRun, Page, RunProgress,
+    ScanFolder, ScanProgress, ScanRun, StatusMessage, TimelineEntry, TimelineId, TimelineStatus,
+    Tone, UnusedClip, EXTEND_SPEC,
 };
+
+const BUSY_MOVING: &str = "Đang di chuyển file: đợi xong hoặc bấm Hủy trước khi đổi timeline";
 
 pub struct Controller {
     backend: Arc<dyn Backend>,
@@ -29,18 +37,30 @@ impl Controller {
         self.backend.is_mock()
     }
 
-    pub fn handle(&self, state: &mut AppState, event: UiEvent) {
+    /// Xử lý một sự kiện và trả về những việc nặng cần chạy ở luồng nền.
+    pub fn handle(&self, state: &mut AppState, event: UiEvent) -> Vec<Effect> {
+        let refresh_plan = affects_plan(&event);
+        let refresh_preview = refresh_plan || matches!(event, UiEvent::SetPreviewFilter(_));
+        let mut effects = Vec::new();
+
         match event {
             UiEvent::SelectPage(page) => state.page = page,
 
             // `PickTimelines`, `PickOutputDir` và `PickScanFolder` cần hộp thoại của hệ điều
             // hành nên do `AppRoot` đổi thành `DropPaths` / `SetOutputDir` / `AddScanFolders`
-            // trước khi tới đây (xem OS-HOOK trong app.rs).
+            // trước khi tới đây (xem app.rs).
             UiEvent::PickTimelines | UiEvent::PickOutputDir | UiEvent::PickScanFolder => {}
+            UiEvent::DialogFailed(reason) => {
+                state.status = StatusMessage::new(
+                    Tone::Warning,
+                    format!("Không mở được hộp thoại chọn file: {reason}"),
+                );
+            }
 
-            UiEvent::DropPaths(paths) => self.handle_drop(state, paths),
+            UiEvent::DropPaths(paths) => self.handle_drop(state, paths, &mut effects),
             UiEvent::RemoveTimeline(id) => remove_timeline(state, id),
             UiEvent::ClearTimelines => clear_timelines(state),
+            UiEvent::TimelineInspected(id, inspection) => apply_inspection(state, id, inspection),
 
             UiEvent::SetExtend(edge, seconds) => {
                 let value = EXTEND_SPEC.clamp(seconds);
@@ -75,16 +95,13 @@ impl Controller {
 
             UiEvent::SetConvertView(view) => state.convert_view = view,
             UiEvent::SetPreviewFilter(filter) => state.preview_filter = filter,
-            UiEvent::StartConvert => start_convert(state),
-            UiEvent::ConvertTick => self.tick_convert(state),
+            UiEvent::StartConvert => effects.extend(start_convert(state)),
+            UiEvent::LlcExported(job, outcome) => {
+                effects.extend(llc_exported(state, &job, outcome))
+            }
             UiEvent::CancelConvert => cancel_convert(state),
-            UiEvent::OpenOutputDir(dir) => {
-                // OS-HOOK: hiện đang MOCK. Bản thật mở thư mục bằng trình quản lý file của hệ
-                // điều hành (GPUI: `App::reveal_path`), nên làm ở `AppRoot::dispatch`.
-                state.status = StatusMessage::new(
-                    Tone::Info,
-                    format!("Mở thư mục {} (giả lập)", dir.display()),
-                );
+            UiEvent::OpenOutputDir(dir) | UiEvent::OpenHoldingDir(dir) => {
+                effects.extend(self.open_folder(state, dir))
             }
 
             UiEvent::SetCleanupView(view) => {
@@ -94,8 +111,12 @@ impl Controller {
             UiEvent::AddScanFolders(paths) => add_scan_folders(state, paths),
             UiEvent::RemoveScanFolder(id) => remove_scan_folder(state, id),
             UiEvent::ClearScanFolders => clear_scan_folders(state),
-            UiEvent::StartScan => self.start_scan(state),
-            UiEvent::ScanTick => tick_scan(state),
+            UiEvent::StartScan => effects.extend(self.start_scan(state)),
+            UiEvent::FolderListed {
+                scan,
+                folder,
+                files,
+            } => effects.extend(folder_listed(state, scan, folder, files)),
             UiEvent::CancelScan => cancel_scan(state),
 
             UiEvent::SetReviewQuery(query) => {
@@ -110,45 +131,34 @@ impl Controller {
             UiEvent::SelectVisible(selected) => select_visible(state, selected),
             UiEvent::RequestMove => request_move(state),
             UiEvent::CancelConfirmMove => state.review.confirming = false,
-            UiEvent::ConfirmMove => confirm_move(state),
-            UiEvent::MoveTick => self.tick_move(state),
+            UiEvent::ConfirmMove => effects.extend(confirm_move(state)),
+            UiEvent::ClipMoved(job, outcome) => effects.extend(clip_moved(state, &job, outcome)),
             UiEvent::CancelMove => cancel_move(state),
-            UiEvent::OpenHoldingDir(dir) => {
-                // OS-HOOK: hiện đang MOCK, giống `OpenOutputDir`.
-                state.status = StatusMessage::new(
-                    Tone::Info,
-                    format!("Mở thư mục {} (giả lập)", dir.display()),
-                );
+
+            UiEvent::DismissToast(id) => state.toasts.retain(|toast| toast.id != id),
+            UiEvent::ToastTick => {
+                for toast in &mut state.toasts {
+                    toast.ticks_left = toast.ticks_left.saturating_sub(1);
+                }
+                state.toasts.retain(|toast| toast.ticks_left > 0);
             }
         }
-    }
 
-    /// Chuyển tiếp một đợt clip vào thư mục `_ChuaSuDung`. Bản giả lập gọi hàm này theo nhịp thời
-    /// gian; bản thật nên chạy việc nặng ở tác vụ nền rồi báo về từng clip xong.
-    fn tick_move(&self, state: &mut AppState) {
-        if !state.move_run.is_running() {
-            return;
+        // Kế hoạch xuất .llc chỉ tính lại khi timeline hoặc cấu hình đổi, không tính ở mỗi lần vẽ.
+        if refresh_plan {
+            state.plan = plan::build(state);
         }
-        let MoveRun::Running(mut progress) = std::mem::take(&mut state.move_run) else {
-            return;
-        };
-
-        if cleanup::advance_move(&mut progress, self.backend.as_ref()) {
-            finish_move(state, progress, false);
-        } else {
-            state.status = StatusMessage::new(
-                Tone::Info,
-                format!("Đang chuyển {}/{} clip…", progress.done, progress.total),
-            );
-            state.move_run = MoveRun::Running(progress);
+        if refresh_preview {
+            state.preview_visible = plan::visible_indices(&state.plan, state.preview_filter);
         }
+        effects
     }
 
     /// Xử lý file/thư mục được thả vào cửa sổ. Ở trang Dọn dẹp clip, thư mục được thêm làm thư
     /// mục rà soát còn file vẫn được nạp làm timeline; ở trang khác, mọi thứ coi là timeline.
-    fn handle_drop(&self, state: &mut AppState, paths: Vec<PathBuf>) {
+    fn handle_drop(&self, state: &mut AppState, paths: Vec<PathBuf>, effects: &mut Vec<Effect>) {
         if state.page != Page::Cleanup {
-            self.add_timelines(state, paths);
+            add_timelines(state, paths, effects);
             return;
         }
 
@@ -156,163 +166,287 @@ impl Controller {
             .into_iter()
             .partition(|path| self.backend.is_directory(path));
         if !files.is_empty() {
-            self.add_timelines(state, files);
+            add_timelines(state, files, effects);
         }
         if !dirs.is_empty() {
             add_scan_folders(state, dirs);
         }
     }
 
-    /// Bắt đầu quét: liệt kê file của các thư mục rồi xếp hàng đối chiếu.
-    fn start_scan(&self, state: &mut AppState) {
+    /// Bắt đầu quét: liệt kê lần lượt từng thư mục ở luồng nền.
+    fn start_scan(&self, state: &mut AppState) -> Option<Effect> {
         if state.scan.is_running() || state.move_run.is_running() {
-            return;
+            return None;
+        }
+        if let Some(reason) = cleanup::blocker(state) {
+            state.status = StatusMessage::new(Tone::Warning, reason);
+            return None;
+        }
+        // Ổ đĩa đã rút thì phải báo, nếu không kết quả "0 file chưa dùng" sẽ gây hiểu lầm.
+        if let Some(missing) = state
+            .folders
+            .iter()
+            .find(|folder| !self.backend.is_directory(&folder.path))
+        {
+            state.status = StatusMessage::new(
+                Tone::Warning,
+                format!(
+                    "Không tìm thấy thư mục “{}”: cắm lại ổ đĩa hoặc bỏ nó khỏi danh sách",
+                    missing.path.display()
+                ),
+            );
+            return None;
         }
 
-        match cleanup::prepare(state, self.backend.as_ref()) {
-            Err(reason) => state.status = StatusMessage::new(Tone::Warning, reason),
+        let id = state.next_scan_id();
+        match cleanup::prepare(state, id) {
+            Err(reason) => {
+                state.status = StatusMessage::new(Tone::Warning, reason);
+                None
+            }
             Ok(progress) => {
-                let total = progress.total;
+                warn_unreadable_timelines(state);
+                let effect = next_listing(&progress);
+                state.status = StatusMessage::new(Tone::Info, progress.label());
                 state.scan = ScanRun::Running(progress);
                 state.cleanup_view = CleanupView::Folders;
-                state.status =
-                    StatusMessage::new(Tone::Info, format!("Đang quét 0/{total} file…"));
+                effect
             }
         }
     }
 
-    /// Xử lý tiếp MỘT file trong hàng đợi. Bản giả lập gọi hàm này theo nhịp thời gian; bản
-    /// thật nên chạy việc nặng ở tác vụ nền rồi báo về từng file xong.
-    fn tick_convert(&self, state: &mut AppState) {
-        if !state.run.is_running() {
-            return;
-        }
-        let ConvertRun::Running(mut progress) = std::mem::take(&mut state.run) else {
-            return;
-        };
-
-        let Some(job) = progress.queue.pop_front() else {
-            finish_convert(state, progress, false);
-            return;
-        };
-
-        let file = job
-            .output
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| job.clip_name.clone());
-
-        // BACKEND: ghi file .llc thật.
-        match self.backend.export_llc(&job) {
-            ExportOutcome::Created => {
-                progress.created += 1;
-                progress.note_output(&job.output);
-                progress
-                    .log
-                    .push(LogLine::new(Tone::Success, format!("Đã tạo {file}")));
-            }
-            ExportOutcome::Overwrote => {
-                progress.created += 1;
-                progress.warnings += 1;
-                progress.note_output(&job.output);
-                progress.log.push(LogLine::new(
-                    Tone::Warning,
-                    format!("Đã ghi đè {file} (đã có file .llc cũ)"),
-                ));
-            }
-            ExportOutcome::Failed(reason) => {
-                progress.warnings += 1;
-                progress.log.push(LogLine::new(
-                    Tone::Danger,
-                    format!("Không tạo được {file}: {reason}"),
-                ));
-            }
-        }
-        progress.done += 1;
-
-        if progress.queue.is_empty() {
-            finish_convert(state, progress, false);
-        } else {
+    fn open_folder(&self, state: &mut AppState, dir: PathBuf) -> Option<Effect> {
+        if !self.backend.is_directory(&dir) {
             state.status = StatusMessage::new(
-                Tone::Info,
-                format!("Đang tạo {}/{} file .llc…", progress.done, progress.total),
+                Tone::Warning,
+                format!("Không tìm thấy thư mục {}", dir.display()),
             );
-            state.run = ConvertRun::Running(progress);
+            return None;
         }
-    }
-
-    fn add_timelines(&self, state: &mut AppState, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
-        }
-
-        let mut added = 0usize;
-        let mut skipped = 0usize;
-        let mut warnings = 0usize;
-
-        for path in paths {
-            if state.has_path(&path) {
-                skipped += 1;
-                continue;
-            }
-
-            // BACKEND: kiểm tra file thật. Với file lớn, hãy chạy nền và tạm đặt
-            // `TimelineStatus::Reading`, đọc xong thì cập nhật lại mục này.
-            let (status, clips) = match self.backend.inspect_timeline(&path) {
-                TimelineInspection::Valid { clips } => (
-                    TimelineStatus::Valid {
-                        clip_count: clips.len() as u32,
-                    },
-                    clips,
-                ),
-                TimelineInspection::Invalid { reason } => {
-                    warnings += 1;
-                    (TimelineStatus::Warning { reason }, Vec::new())
-                }
-            };
-
-            let id = state.next_timeline_id();
-            state
-                .timelines
-                .push(TimelineEntry::new(id, path, status, clips));
-            added += 1;
-        }
-
-        if added > 0 {
-            invalidate_scan(state);
-        }
-        state.status = summarize_import(added, skipped, warnings);
+        state.status = StatusMessage::new(Tone::Info, format!("Mở thư mục {}", dir.display()));
+        Some(Effect::OpenFolder(dir))
     }
 }
 
-fn start_convert(state: &mut AppState) {
-    if state.run.is_running() {
+/// Sự kiện nào làm đổi kết quả của `plan::build`.
+fn affects_plan(event: &UiEvent) -> bool {
+    matches!(
+        event,
+        UiEvent::DropPaths(_)
+            | UiEvent::RemoveTimeline(_)
+            | UiEvent::ClearTimelines
+            | UiEvent::TimelineInspected(..)
+            | UiEvent::SetExtend(..)
+            | UiEvent::SetFilterEnabled(..)
+            | UiEvent::SetFilterValue(..)
+            | UiEvent::DisableAllFilters
+            | UiEvent::SetSaveNextToSource(_)
+            | UiEvent::SetOutputDir(_)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Nạp timeline
+// ---------------------------------------------------------------------------
+
+/// Thêm các file vào danh sách ở trạng thái "Đang đọc…" rồi giao việc đọc cho luồng nền.
+fn add_timelines(state: &mut AppState, paths: Vec<PathBuf>, effects: &mut Vec<Effect>) {
+    if paths.is_empty() {
+        return;
+    }
+    // Clip đang chờ chuyển có thể nằm trong timeline mới, nên không nhận thêm giữa chừng.
+    if state.move_run.is_running() {
+        state.status = StatusMessage::new(Tone::Warning, BUSY_MOVING);
         return;
     }
 
+    let mut added = Vec::new();
+    let mut skipped = 0usize;
+
+    for path in paths {
+        if state.has_path(&path) {
+            skipped += 1;
+            continue;
+        }
+        let id = state.next_timeline_id();
+        state.timelines.push(TimelineEntry::new(
+            id,
+            path.clone(),
+            TimelineStatus::Reading,
+            Vec::new(),
+        ));
+        added.push(id);
+        effects.push(Effect::InspectTimeline { id, path });
+    }
+
+    if added.is_empty() {
+        state.status = summarize_import(0, skipped, 0);
+        return;
+    }
+
+    invalidate_scan(state);
+    state.import_batch.ids.extend(added);
+    state.import_batch.skipped += skipped;
+    state.status = StatusMessage::new(
+        Tone::Info,
+        format!("Đang đọc {} file…", state.import_batch.ids.len()),
+    );
+}
+
+fn apply_inspection(state: &mut AppState, id: TimelineId, inspection: TimelineInspection) {
+    // Không tìm thấy nghĩa là người dùng đã xóa file khỏi danh sách trong lúc đang đọc.
+    if let Some(entry) = state.timelines.iter_mut().find(|entry| entry.id == id) {
+        match inspection {
+            TimelineInspection::Valid {
+                clips,
+                referenced,
+                notes,
+            } => {
+                entry.status = TimelineStatus::Valid {
+                    clip_count: clips.len() as u32,
+                };
+                entry.clips = clips;
+                entry.referenced = referenced;
+                entry.notes = notes;
+            }
+            TimelineInspection::Invalid { reason } => {
+                entry.status = TimelineStatus::Warning { reason };
+            }
+        }
+    }
+
+    finish_import(state);
+}
+
+/// Đọc xong hết đợt nạp thì tổng kết một lần.
+fn finish_import(state: &mut AppState) {
+    if state.is_reading() {
+        return;
+    }
+    let batch = std::mem::take(&mut state.import_batch);
+    let loaded: Vec<&TimelineEntry> = state
+        .timelines
+        .iter()
+        .filter(|entry| batch.ids.contains(&entry.id))
+        .collect();
+    if loaded.is_empty() {
+        return;
+    }
+    let warnings = loaded
+        .iter()
+        .filter(|entry| matches!(entry.status, TimelineStatus::Warning { .. }))
+        .count();
+    state.status = summarize_import(loaded.len(), batch.skipped, warnings);
+}
+
+// ---------------------------------------------------------------------------
+// Chuyển đổi sang .llc
+// ---------------------------------------------------------------------------
+
+fn start_convert(state: &mut AppState) -> Option<Effect> {
+    if state.run.is_running() {
+        return None;
+    }
+
     match plan::prepare(state) {
-        Err(reason) => state.status = StatusMessage::new(Tone::Warning, reason),
+        Err(reason) => {
+            state.status = StatusMessage::new(Tone::Warning, reason);
+            None
+        }
         Ok(prepared) => {
             let total = prepared.jobs.len();
-            state.run = ConvertRun::Running(RunProgress::new(
+            let mut progress = RunProgress::new(
                 prepared.jobs,
                 prepared.skipped,
                 prepared.warnings,
                 prepared.log,
-            ));
+            );
             state.convert_view = ConvertView::Result;
             state.status =
                 StatusMessage::new(Tone::Info, format!("Đang tạo 0/{total} file .llc…"));
+
+            match progress.queue.pop_front() {
+                Some(job) => {
+                    state.run = ConvertRun::Running(progress);
+                    Some(Effect::ExportLlc(job))
+                }
+                None => {
+                    finish_convert(state, progress, false);
+                    None
+                }
+            }
         }
     }
 }
 
-fn cancel_convert(state: &mut AppState) {
-    if !state.run.is_running() {
-        return;
+/// Ghi nhận một file đã ghi xong và giao file kế tiếp.
+fn llc_exported(state: &mut AppState, job: &ExportJob, outcome: ExportOutcome) -> Option<Effect> {
+    let ConvertRun::Running(progress) = &mut state.run else {
+        return None;
+    };
+
+    let mut file = job
+        .output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| job.clip_name.clone());
+    // File tách vào thư mục con: nhật ký ghi kèm tên thư mục con, còn "Mở thư mục" vẫn mở thư
+    // mục xuất chung.
+    let mut reported = job.output.as_path();
+    if let Some(subfolder) = &job.subfolder {
+        file = format!("{subfolder}/{file}");
+        reported = job.output.parent().unwrap_or(reported);
     }
+
+    match outcome {
+        ExportOutcome::Created => {
+            progress.created += 1;
+            progress.note_output(reported);
+            progress
+                .log
+                .push(LogLine::new(Tone::Success, format!("Đã tạo {file}")));
+        }
+        ExportOutcome::Overwrote => {
+            progress.created += 1;
+            progress.warnings += 1;
+            progress.note_output(reported);
+            progress.log.push(LogLine::new(
+                Tone::Warning,
+                format!("Đã ghi đè {file} (đã có file .llc cũ)"),
+            ));
+        }
+        ExportOutcome::Failed(reason) => {
+            progress.warnings += 1;
+            progress.log.push(LogLine::new(
+                Tone::Danger,
+                format!("Không tạo được {file}: {reason}"),
+            ));
+        }
+    }
+    progress.done += 1;
+
+    if !progress.cancel_requested {
+        if let Some(next) = progress.queue.pop_front() {
+            state.status = StatusMessage::new(
+                Tone::Info,
+                format!("Đang tạo {}/{} file .llc…", progress.done, progress.total),
+            );
+            return Some(Effect::ExportLlc(next));
+        }
+    }
+
+    let cancelled = progress.cancel_requested && !progress.queue.is_empty();
     if let ConvertRun::Running(progress) = std::mem::take(&mut state.run) {
-        finish_convert(state, progress, true);
+        finish_convert(state, progress, cancelled);
+    }
+    None
+}
+
+/// File đang ghi vẫn ghi xong; việc còn lại dừng khi kết quả của nó quay về.
+fn cancel_convert(state: &mut AppState) {
+    if let ConvertRun::Running(progress) = &mut state.run {
+        progress.cancel_requested = true;
+        state.status = StatusMessage::new(Tone::Info, "Đang hủy…");
     }
 }
 
@@ -336,15 +470,45 @@ fn finish_convert(state: &mut AppState, progress: RunProgress, cancelled: bool) 
         (Tone::Success, format!("Đã tạo {} file .llc", report.created))
     };
 
+    if !cancelled {
+        state.push_toast(tone, text.clone());
+    }
     state.status = StatusMessage::new(tone, text);
     state.run = ConvertRun::Finished(report);
 }
 
+// ---------------------------------------------------------------------------
+// Dọn dẹp: thư mục và quét
+// ---------------------------------------------------------------------------
+
 /// Kết quả quét đã cũ khi danh sách timeline hoặc thư mục đổi: bỏ đi để không hiển thị sai.
+/// Đang quét dở thì dừng hẳn, vì tập "đã dùng" của lần quét đó không còn đúng.
 fn invalidate_scan(state: &mut AppState) {
-    if matches!(state.scan, ScanRun::Finished(_)) {
-        state.scan = ScanRun::Idle;
-        state.review.clear();
+    match state.scan {
+        ScanRun::Idle => return,
+        ScanRun::Running(_) => state.push_toast(
+            Tone::Warning,
+            "Đã dừng quét vì danh sách timeline vừa đổi. Hãy quét lại.",
+        ),
+        ScanRun::Finished(_) => {}
+    }
+    state.scan = ScanRun::Idle;
+    state.review.clear();
+}
+
+/// Clip chỉ nằm trong một timeline đọc lỗi sẽ bị coi là chưa dùng: nhắc người dùng.
+fn warn_unreadable_timelines(state: &mut AppState) {
+    let unreadable = state
+        .timelines
+        .iter()
+        .filter(|entry| matches!(entry.status, TimelineStatus::Warning { .. }))
+        .filter(|entry| matches!(entry.kind.as_str(), "XML" | "FCPXML" | "DRP"))
+        .count();
+    if unreadable > 0 {
+        state.push_toast(
+            Tone::Warning,
+            format!("{unreadable} timeline không đọc được: clip của chúng có thể bị tính là chưa dùng"),
+        );
     }
 }
 
@@ -416,25 +580,42 @@ fn clear_scan_folders(state: &mut AppState) {
     state.status = StatusMessage::new(Tone::Info, format!("Đã bỏ {count} thư mục khỏi danh sách"));
 }
 
-/// Đối chiếu thêm một đợt file. Bản giả lập gọi hàm này theo nhịp thời gian; bản thật nên để
-/// tác vụ nền duyệt đĩa rồi báo về tiến độ.
-fn tick_scan(state: &mut AppState) {
-    if !state.scan.is_running() {
-        return;
-    }
-    let ScanRun::Running(mut progress) = std::mem::take(&mut state.scan) else {
-        return;
-    };
+fn next_listing(progress: &ScanProgress) -> Option<Effect> {
+    progress
+        .pending
+        .front()
+        .map(|(folder, path)| Effect::ListFolder {
+            scan: progress.id,
+            folder: *folder,
+            path: path.clone(),
+        })
+}
 
-    if cleanup::advance(&mut progress) {
-        finish_scan(state, progress, false);
-    } else {
-        state.status = StatusMessage::new(
-            Tone::Info,
-            format!("Đang quét {}/{} file…", progress.done, progress.total),
-        );
-        state.scan = ScanRun::Running(progress);
+/// Đối chiếu file của thư mục vừa liệt kê xong rồi giao thư mục kế tiếp.
+fn folder_listed(
+    state: &mut AppState,
+    scan: u64,
+    folder: FolderId,
+    files: Vec<MediaFile>,
+) -> Option<Effect> {
+    let ScanRun::Running(progress) = &mut state.scan else {
+        return None;
+    };
+    // Kết quả của một lần quét đã hủy thì bỏ qua.
+    if progress.id != scan || progress.pending.front().map(|(id, _)| *id) != Some(folder) {
+        return None;
     }
+    progress.pending.pop_front();
+    cleanup::collect(progress, folder, files);
+
+    if let Some(effect) = next_listing(progress) {
+        state.status = StatusMessage::new(Tone::Info, progress.label());
+        return Some(effect);
+    }
+    if let ScanRun::Running(progress) = std::mem::take(&mut state.scan) {
+        finish_scan(state, progress, false);
+    }
+    None
 }
 
 fn cancel_scan(state: &mut AppState) {
@@ -485,12 +666,19 @@ fn finish_scan(state: &mut AppState, progress: ScanProgress, cancelled: bool) {
         )
     };
 
+    if !cancelled {
+        state.push_toast(tone, text.clone());
+    }
     state.status = StatusMessage::new(tone, text);
     state.scan = ScanRun::Finished(report);
     if let ScanRun::Finished(report) = &state.scan {
         state.review.reset(report);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Dọn dẹp: chọn lọc và di chuyển
+// ---------------------------------------------------------------------------
 
 /// Tính lại danh sách clip hiển thị sau khi chữ tìm kiếm, nhóm lọc hoặc việc chọn đổi.
 fn refresh_review(state: &mut AppState) {
@@ -542,29 +730,57 @@ fn request_move(state: &mut AppState) {
     );
 }
 
-fn confirm_move(state: &mut AppState) {
+fn confirm_move(state: &mut AppState) -> Option<Effect> {
     if !state.review.confirming {
-        return;
+        return None;
     }
     state.review.confirming = false;
 
     match cleanup::prepare_move(state) {
-        Err(reason) => state.status = StatusMessage::new(Tone::Warning, reason),
-        Ok(progress) => {
+        Err(reason) => {
+            state.status = StatusMessage::new(Tone::Warning, reason);
+            None
+        }
+        Ok(mut progress) => {
             let total = progress.total;
+            let first = progress.queue.pop_front()?;
             state.move_run = MoveRun::Running(progress);
             state.cleanup_view = CleanupView::Result;
             state.status = StatusMessage::new(Tone::Info, format!("Đang chuyển 0/{total} clip…"));
+            Some(Effect::MoveClip(first))
         }
     }
 }
 
-fn cancel_move(state: &mut AppState) {
-    if !state.move_run.is_running() {
-        return;
+/// Ghi nhận một clip đã chuyển (hoặc lỗi) và giao clip kế tiếp.
+fn clip_moved(state: &mut AppState, job: &MoveJob, outcome: MoveOutcome) -> Option<Effect> {
+    let MoveRun::Running(progress) = &mut state.move_run else {
+        return None;
+    };
+    cleanup::apply_move(progress, job, outcome);
+
+    if !progress.cancel_requested {
+        if let Some(next) = progress.queue.pop_front() {
+            state.status = StatusMessage::new(
+                Tone::Info,
+                format!("Đang chuyển {}/{} clip…", progress.done, progress.total),
+            );
+            return Some(Effect::MoveClip(next));
+        }
     }
+
+    let cancelled = progress.cancel_requested && !progress.queue.is_empty();
     if let MoveRun::Running(progress) = std::mem::take(&mut state.move_run) {
-        finish_move(state, progress, true);
+        finish_move(state, progress, cancelled);
+    }
+    None
+}
+
+/// Clip đang chuyển dở vẫn chuyển xong; các clip còn lại dừng khi kết quả của nó quay về.
+fn cancel_move(state: &mut AppState) {
+    if let MoveRun::Running(progress) = &mut state.move_run {
+        progress.cancel_requested = true;
+        state.status = StatusMessage::new(Tone::Info, "Đang hủy: đợi clip hiện tại chuyển xong…");
     }
 }
 
@@ -622,11 +838,22 @@ fn finish_move(state: &mut AppState, progress: MoveProgress, cancelled: bool) {
         )
     };
 
+    if !cancelled {
+        state.push_toast(tone, text.clone());
+    }
     state.status = StatusMessage::new(tone, text);
     state.move_run = MoveRun::Finished(report);
 }
 
+// ---------------------------------------------------------------------------
+// Danh sách timeline
+// ---------------------------------------------------------------------------
+
 fn remove_timeline(state: &mut AppState, id: TimelineId) {
+    if state.move_run.is_running() {
+        state.status = StatusMessage::new(Tone::Warning, BUSY_MOVING);
+        return;
+    }
     if let Some(index) = state.timelines.iter().position(|entry| entry.id == id) {
         let removed = state.timelines.remove(index);
         invalidate_scan(state);
@@ -642,7 +869,12 @@ fn clear_timelines(state: &mut AppState) {
     if count == 0 {
         return;
     }
+    if state.move_run.is_running() {
+        state.status = StatusMessage::new(Tone::Warning, BUSY_MOVING);
+        return;
+    }
     state.timelines.clear();
+    state.import_batch = Default::default();
     invalidate_scan(state);
     state.status = StatusMessage::new(Tone::Info, format!("Đã xóa {count} timeline khỏi danh sách"));
 }

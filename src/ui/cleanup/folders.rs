@@ -270,7 +270,7 @@ fn scan_card(state: &AppState, p: &Palette) -> impl IntoElement {
         ),
         ScanRun::Running(progress) => (
             widgets::badge(
-                format!("Đang quét {}/{}", progress.done, progress.total),
+                format!("Đang quét {}/{}", progress.current_folder(), progress.folders),
                 p.info,
                 p.info_wash,
             ),
@@ -299,17 +299,13 @@ fn hint(text: &'static str, p: &Palette) -> impl IntoElement {
 }
 
 fn running_body(progress: &ScanProgress, p: &Palette) -> impl IntoElement {
-    let fraction = if progress.total == 0 {
-        0.0
-    } else {
-        progress.done as f32 / progress.total as f32
-    };
-
     h_flex().w_full().px(px(14.)).py(px(16.)).child(widgets::progress_line(
-        fraction,
+        progress.fraction(),
         format!(
-            "Đang đối chiếu {}/{} file với clip đã dùng trên timeline…",
-            progress.done, progress.total
+            "Đang đối chiếu thư mục {}/{} với clip đã dùng trên timeline ({} file đã xong)…",
+            progress.current_folder(),
+            progress.folders,
+            progress.done
         ),
         p,
     ))
@@ -366,7 +362,7 @@ fn finished_body(report: &ScanReport, p: &Palette) -> impl IntoElement {
                 .text_size(px(12.5))
                 .text_color(p.warning)
                 .child(format!(
-                    "Hơn một nửa số file ({:.0}%) bị đánh dấu chưa dùng. Hãy kiểm tra đã nạp đủ file XML của mọi timeline chưa trước khi dọn.",
+                    "Hơn một nửa số file media ({:.0}%) bị đánh dấu chưa dùng. Hãy kiểm tra đã nạp đủ file XML của mọi timeline chưa trước khi dọn.",
                     report.unused_ratio() * 100.0
                 )),
         );
